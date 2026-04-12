@@ -79,11 +79,11 @@
 
     try {
       loadingText.textContent = "Fetching manifest…";
-      const resp = await fetch(manifestUrl);
+      const resp = await fetch(manifestUrl, { cache: "no-store" });
       if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching manifest`);
       manifest = await resp.json();
     } catch (err) {
-      showError(`Failed to load manifest: ${err.message}`);
+      showError(`Failed to load manifest: ${err.message} (URL: ${manifestUrl.slice(0, 80)}…)`);
       return;
     }
 
