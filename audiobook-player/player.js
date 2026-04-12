@@ -1,0 +1,722 @@
+/**
+ * Audiobook Player — player.js
+ * Plain vanilla JS. No dependencies.
+ */
+
+(function () {
+  "use strict";
+
+  // ---------------------------------------------------------------------------
+  // State
+  // ---------------------------------------------------------------------------
+
+  let manifest = null;
+  let currentChapterIndex = 0;   // 0-based into manifest.chapters
+  let timestampData = null;      // current chapter's timestamp JSON
+  let wordSpans = [];            // flat array of all word <span> elements
+  let currentWordIndex = -1;
+  let isScrubbing = false;
+
+  // Highlight selection state
+  let highlightStart = null;     // word index
+  let highlightEnd = null;
+  let pendingHighlight = null;   // { start, end }
+
+  // Saved highlights: array of objects
+  let savedHighlights = [];
+
+  // ---------------------------------------------------------------------------
+  // DOM refs
+  // ---------------------------------------------------------------------------
+
+  const loadingOverlay  = document.getElementById("loading-overlay");
+  const loadingText     = document.getElementById("loading-text");
+  const errorOverlay    = document.getElementById("error-overlay");
+  const errorMessage    = document.getElementById("error-message");
+
+  const drawerOverlay   = document.getElementById("drawer-overlay");
+  const chapterDrawer   = document.getElementById("chapter-drawer");
+  const closeDrawerBtn  = document.getElementById("close-drawer-btn");
+  const openDrawerBtn   = document.getElementById("open-drawer-btn");
+  const chapterList     = document.getElementById("chapter-list");
+
+  const highlightsPanel    = document.getElementById("highlights-panel");
+  const openHighlightsBtn  = document.getElementById("open-highlights-btn");
+  const closeHighlightsBtn = document.getElementById("close-highlights-btn");
+  const highlightsList     = document.getElementById("highlights-list");
+
+  const playerLayout    = document.getElementById("player-layout");
+  const bookTitle       = document.getElementById("book-title");
+  const chapterTitleBar = document.getElementById("chapter-title-bar");
+  const chapterTitleText= document.getElementById("chapter-title-text");
+  const textArea        = document.getElementById("text-area");
+
+  const saveHighlightBar  = document.getElementById("save-highlight-bar");
+  const saveHighlightBtn  = document.getElementById("save-highlight-btn");
+  const cancelHighlightBtn= document.getElementById("cancel-highlight-btn");
+
+  const audio         = document.getElementById("audio-player");
+  const playPauseBtn  = document.getElementById("play-pause-btn");
+  const prevChapterBtn= document.getElementById("prev-chapter-btn");
+  const nextChapterBtn= document.getElementById("next-chapter-btn");
+  const scrubber      = document.getElementById("scrubber");
+  const timeCurrent   = document.getElementById("time-current");
+  const timeTotal     = document.getElementById("time-total");
+  const speedBtns     = document.querySelectorAll(".speed-btn");
+
+  // ---------------------------------------------------------------------------
+  // Initialization
+  // ---------------------------------------------------------------------------
+
+  async function init() {
+    const params = new URLSearchParams(window.location.search);
+    const manifestUrl = params.get("manifest");
+
+    if (!manifestUrl) {
+      showError("No manifest URL provided. Add ?manifest=URL to the address.");
+      return;
+    }
+
+    try {
+      loadingText.textContent = "Fetching manifest…";
+      const resp = await fetch(manifestUrl);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching manifest`);
+      manifest = await resp.json();
+    } catch (err) {
+      showError(`Failed to load manifest: ${err.message}`);
+      return;
+    }
+
+    bookTitle.textContent = manifest.title || "Audiobook";
+    document.title = manifest.title || "Audiobook Player";
+
+    buildChapterList();
+    loadSavedHighlights();
+    setupControls();
+    hideLoading();
+
+    await loadChapter(0);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Loading / Error UI
+  // ---------------------------------------------------------------------------
+
+  function hideLoading() {
+    loadingOverlay.hidden = true;
+    playerLayout.style.display = "";
+  }
+
+  function showError(msg) {
+    loadingOverlay.hidden = true;
+    errorOverlay.hidden = false;
+    errorMessage.textContent = msg;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Chapter management
+  // ---------------------------------------------------------------------------
+
+  function buildChapterList() {
+    chapterList.innerHTML = "";
+    manifest.chapters.forEach((ch, idx) => {
+      const li = document.createElement("li");
+      li.className = "chapter-item";
+      li.dataset.idx = idx;
+      li.textContent = ch.title;
+      li.setAttribute("role", "button");
+      li.setAttribute("tabindex", "0");
+      li.addEventListener("click", () => {
+        loadChapter(idx);
+        closeDrawer();
+      });
+      li.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          loadChapter(idx);
+          closeDrawer();
+        }
+      });
+      chapterList.appendChild(li);
+    });
+  }
+
+  function updateChapterListUI() {
+    document.querySelectorAll(".chapter-item").forEach((item) => {
+      const isActive = parseInt(item.dataset.idx) === currentChapterIndex;
+      item.classList.toggle("chapter-item--active", isActive);
+    });
+  }
+
+  async function loadChapter(idx) {
+    if (!manifest || idx < 0 || idx >= manifest.chapters.length) return;
+
+    currentChapterIndex = idx;
+    const chapter = manifest.chapters[idx];
+
+    // Stop current audio
+    audio.pause();
+    audio.src = "";
+    currentWordIndex = -1;
+    wordSpans = [];
+    clearHighlightSelection();
+
+    updateChapterListUI();
+    chapterTitleText.textContent = chapter.title;
+
+    // Load timestamp data
+    try {
+      loadingText.textContent = `Loading ${chapter.title}…`;
+      loadingOverlay.hidden = false;
+      playerLayout.style.opacity = "0.5";
+
+      const resp = await fetch(chapter.timestamps_url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      timestampData = await resp.json();
+    } catch (err) {
+      console.error("Failed to load timestamps:", err);
+      timestampData = { words: [] };
+    }
+
+    // Fetch chapter text from chapters.json (manifest chapters don't include text)
+    let chapterText = "";
+    try {
+      const textUrl = chapter.audio_url.replace(/\/audio\/chapter_\d+\.mp3$/, "/text/chapters.json");
+      const resp = await fetch(textUrl);
+      if (resp.ok) {
+        const allChapters = await resp.json();
+        const found = allChapters.find((c) => c.index === chapter.index);
+        if (found) chapterText = found.text;
+      }
+    } catch (err) {
+      console.warn("Could not load chapter text:", err);
+    }
+
+    // Render text
+    renderChapterText(chapterText, timestampData.words);
+
+    // Apply saved highlights for this chapter
+    applySavedHighlightsToDOM();
+
+    // Load audio
+    audio.src = chapter.audio_url;
+    audio.load();
+    scrubber.value = 0;
+    timeCurrent.textContent = "0:00";
+    timeTotal.textContent = formatTime(chapter.duration_seconds || 0);
+
+    loadingOverlay.hidden = true;
+    playerLayout.style.opacity = "";
+  }
+
+  // ---------------------------------------------------------------------------
+  // Text rendering
+  // ---------------------------------------------------------------------------
+
+  function renderChapterText(text, words) {
+    textArea.innerHTML = "";
+    wordSpans = [];
+
+    if (!text) {
+      // Fall back to rendering words from timestamps
+      if (words && words.length > 0) {
+        text = words.map((w) => w.word).join(" ");
+      } else {
+        textArea.innerHTML = '<p class="no-text">No text available for this chapter.</p>';
+        return;
+      }
+    }
+
+    // Split text into paragraphs
+    const paragraphs = text.split(/\n\n+/);
+    let globalWordIdx = 0;
+
+    paragraphs.forEach((para) => {
+      const p = document.createElement("p");
+      p.className = "text-para";
+
+      // Split paragraph into tokens (words + surrounding punctuation)
+      const tokens = para.trim().split(/\s+/);
+
+      tokens.forEach((token, tokenIdx) => {
+        if (!token) return;
+
+        const span = document.createElement("span");
+        span.className = "word";
+        span.dataset.wordIndex = globalWordIdx;
+        span.textContent = token + (tokenIdx < tokens.length - 1 ? " " : "");
+
+        const capturedIdx = globalWordIdx;
+        span.addEventListener("click", () => onWordClick(capturedIdx));
+
+        wordSpans.push(span);
+        p.appendChild(span);
+        globalWordIdx++;
+      });
+
+      if (p.childNodes.length > 0) {
+        textArea.appendChild(p);
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Audio sync
+  // ---------------------------------------------------------------------------
+
+  audio.addEventListener("timeupdate", () => {
+    if (isScrubbing) return;
+    const t = audio.currentTime;
+
+    // Update scrubber
+    if (audio.duration && isFinite(audio.duration)) {
+      scrubber.value = (t / audio.duration) * 100;
+    }
+    timeCurrent.textContent = formatTime(t);
+
+    // Binary search for current word
+    if (timestampData && timestampData.words.length > 0) {
+      const idx = binarySearchWord(timestampData.words, t);
+      if (idx !== currentWordIndex) {
+        setCurrentWord(idx);
+      }
+    }
+  });
+
+  audio.addEventListener("loadedmetadata", () => {
+    if (isFinite(audio.duration)) {
+      timeTotal.textContent = formatTime(audio.duration);
+    }
+  });
+
+  audio.addEventListener("ended", () => {
+    playPauseBtn.textContent = "▶";
+    playPauseBtn.setAttribute("aria-label", "Play");
+    // Auto-load next chapter
+    if (currentChapterIndex < manifest.chapters.length - 1) {
+      loadChapter(currentChapterIndex + 1).then(() => {
+        audio.play().catch(() => {});
+        playPauseBtn.textContent = "⏸";
+        playPauseBtn.setAttribute("aria-label", "Pause");
+      });
+    }
+  });
+
+  audio.addEventListener("play", () => {
+    playPauseBtn.textContent = "⏸";
+    playPauseBtn.setAttribute("aria-label", "Pause");
+  });
+
+  audio.addEventListener("pause", () => {
+    playPauseBtn.textContent = "▶";
+    playPauseBtn.setAttribute("aria-label", "Play");
+  });
+
+  function binarySearchWord(words, time) {
+    let lo = 0;
+    let hi = words.length - 1;
+    let result = -1;
+
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const w = words[mid];
+      if (time >= w.start && time < w.end) {
+        return mid;
+      } else if (time < w.start) {
+        hi = mid - 1;
+      } else {
+        result = mid;
+        lo = mid + 1;
+      }
+    }
+    return result;
+  }
+
+  function setCurrentWord(idx) {
+    // Clear previous
+    if (currentWordIndex >= 0 && currentWordIndex < wordSpans.length) {
+      wordSpans[currentWordIndex].classList.remove("current-word");
+    }
+
+    currentWordIndex = idx;
+
+    if (idx >= 0 && idx < wordSpans.length) {
+      const span = wordSpans[idx];
+      span.classList.add("current-word");
+      // Smooth scroll to keep word in view
+      scrollWordIntoView(span);
+    }
+  }
+
+  function scrollWordIntoView(el) {
+    const rect = el.getBoundingClientRect();
+    const textRect = textArea.getBoundingClientRect();
+
+    const relTop = rect.top - textRect.top + textArea.scrollTop;
+    const targetScroll = relTop - textArea.clientHeight / 2 + rect.height / 2;
+
+    // Only scroll if the word is outside the comfortable middle zone
+    const margin = textArea.clientHeight * 0.3;
+    const current = textArea.scrollTop;
+    const viewTop = current + margin;
+    const viewBottom = current + textArea.clientHeight - margin;
+
+    if (relTop < viewTop || relTop > viewBottom) {
+      textArea.scrollTo({ top: Math.max(0, targetScroll), behavior: "smooth" });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Controls
+  // ---------------------------------------------------------------------------
+
+  function setupControls() {
+    playPauseBtn.addEventListener("click", () => {
+      if (audio.paused) {
+        audio.play().catch(console.error);
+      } else {
+        audio.pause();
+      }
+    });
+
+    prevChapterBtn.addEventListener("click", () => {
+      if (currentChapterIndex > 0) {
+        loadChapter(currentChapterIndex - 1);
+      }
+    });
+
+    nextChapterBtn.addEventListener("click", () => {
+      if (currentChapterIndex < manifest.chapters.length - 1) {
+        loadChapter(currentChapterIndex + 1);
+      }
+    });
+
+    // Scrubber
+    scrubber.addEventListener("mousedown", () => { isScrubbing = true; });
+    scrubber.addEventListener("touchstart", () => { isScrubbing = true; }, { passive: true });
+
+    scrubber.addEventListener("input", () => {
+      if (audio.duration && isFinite(audio.duration)) {
+        const t = (parseFloat(scrubber.value) / 100) * audio.duration;
+        timeCurrent.textContent = formatTime(t);
+      }
+    });
+
+    scrubber.addEventListener("change", () => {
+      if (audio.duration && isFinite(audio.duration)) {
+        const t = (parseFloat(scrubber.value) / 100) * audio.duration;
+        audio.currentTime = t;
+      }
+      isScrubbing = false;
+    });
+
+    scrubber.addEventListener("mouseup", () => { isScrubbing = false; });
+    scrubber.addEventListener("touchend", () => { isScrubbing = false; });
+
+    // Speed buttons
+    const savedSpeed = parseFloat(localStorage.getItem("playback-speed") || "1");
+    setSpeed(savedSpeed, false);
+
+    speedBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setSpeed(parseFloat(btn.dataset.speed), true);
+      });
+    });
+
+    // Drawer
+    openDrawerBtn.addEventListener("click", openDrawer);
+    closeDrawerBtn.addEventListener("click", closeDrawer);
+
+    // Highlights panel
+    openHighlightsBtn.addEventListener("click", openHighlightsPanel);
+    closeHighlightsBtn.addEventListener("click", closeHighlightsPanel);
+
+    // Shared overlay closes whichever panel is open
+    drawerOverlay.addEventListener("click", () => {
+      closeDrawer();
+      closeHighlightsPanel();
+    });
+
+    // Save highlight actions
+    saveHighlightBtn.addEventListener("click", saveCurrentHighlight);
+    cancelHighlightBtn.addEventListener("click", clearHighlightSelection);
+  }
+
+  function setSpeed(speed, save) {
+    audio.playbackRate = speed;
+
+    speedBtns.forEach((btn) => {
+      btn.classList.toggle("speed-btn--active", parseFloat(btn.dataset.speed) === speed);
+    });
+
+    if (save) {
+      localStorage.setItem("playback-speed", speed);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Chapter drawer
+  // ---------------------------------------------------------------------------
+
+  function openDrawer() {
+    chapterDrawer.hidden = false;
+    drawerOverlay.hidden = false;
+    document.body.classList.add("drawer-open");
+    // Close highlights if open
+    highlightsPanel.hidden = true;
+    document.body.classList.remove("highlights-open");
+  }
+
+  function closeDrawer() {
+    chapterDrawer.hidden = true;
+    if (highlightsPanel.hidden) drawerOverlay.hidden = true;
+    document.body.classList.remove("drawer-open");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Highlights panel
+  // ---------------------------------------------------------------------------
+
+  function openHighlightsPanel() {
+    highlightsPanel.hidden = false;
+    drawerOverlay.hidden = false;
+    document.body.classList.add("highlights-open");
+    // Close chapter drawer if open
+    chapterDrawer.hidden = true;
+    document.body.classList.remove("drawer-open");
+    renderHighlightsList();
+  }
+
+  function closeHighlightsPanel() {
+    highlightsPanel.hidden = true;
+    if (chapterDrawer.hidden) drawerOverlay.hidden = true;
+    document.body.classList.remove("highlights-open");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Word-level highlight selection
+  // ---------------------------------------------------------------------------
+
+  function onWordClick(wordIdx) {
+    if (highlightStart === null) {
+      // First tap: start selection
+      highlightStart = wordIdx;
+      highlightEnd = wordIdx;
+      updateHighlightSelectionDOM();
+    } else {
+      // Second tap: complete selection
+      highlightEnd = wordIdx;
+      if (highlightEnd < highlightStart) {
+        [highlightStart, highlightEnd] = [highlightEnd, highlightStart];
+      }
+      updateHighlightSelectionDOM();
+      pendingHighlight = { start: highlightStart, end: highlightEnd };
+      saveHighlightBar.hidden = false;
+    }
+  }
+
+  function updateHighlightSelectionDOM() {
+    wordSpans.forEach((span, idx) => {
+      const inRange =
+        highlightStart !== null &&
+        idx >= highlightStart &&
+        idx <= (highlightEnd !== null ? highlightEnd : highlightStart);
+      span.classList.toggle("selecting", inRange);
+    });
+  }
+
+  function clearHighlightSelection() {
+    highlightStart = null;
+    highlightEnd = null;
+    pendingHighlight = null;
+    saveHighlightBar.hidden = true;
+    wordSpans.forEach((span) => span.classList.remove("selecting"));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Saving highlights
+  // ---------------------------------------------------------------------------
+
+  function saveCurrentHighlight() {
+    if (!pendingHighlight || !manifest) return;
+
+    const { start, end } = pendingHighlight;
+    const selectedWords = wordSpans.slice(start, end + 1).map((s) => s.textContent.trim());
+    const text = selectedWords.join(" ").replace(/\s+([.,;:!?])/g, "$1");
+
+    const chapter = manifest.chapters[currentChapterIndex];
+    const highlight = {
+      id: crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36),
+      book_slug: manifest.slug,
+      chapter_index: chapter.index,
+      chapter_title: chapter.title,
+      word_start: start,
+      word_end: end,
+      text: text,
+      saved_at: new Date().toISOString(),
+    };
+
+    savedHighlights.push(highlight);
+    persistHighlights();
+
+    // Apply amber class to the selected words
+    wordSpans.forEach((span, idx) => {
+      if (idx >= start && idx <= end) {
+        span.classList.remove("selecting");
+        span.classList.add("saved-highlight");
+        span.dataset.highlightId = highlight.id;
+      }
+    });
+
+    clearHighlightSelection();
+  }
+
+  function deleteHighlight(id) {
+    savedHighlights = savedHighlights.filter((h) => h.id !== id);
+    persistHighlights();
+
+    // Remove DOM class for any visible spans
+    document.querySelectorAll(`[data-highlight-id="${id}"]`).forEach((span) => {
+      span.classList.remove("saved-highlight");
+      delete span.dataset.highlightId;
+    });
+
+    renderHighlightsList();
+  }
+
+  function jumpToHighlight(highlight) {
+    closeHighlightsPanel();
+
+    const chapterIdx = manifest.chapters.findIndex((c) => c.index === highlight.chapter_index);
+    if (chapterIdx === -1) return;
+
+    const doJump = () => {
+      // Seek audio to the word's timestamp
+      if (timestampData && timestampData.words.length > highlight.word_start) {
+        const wordTime = timestampData.words[highlight.word_start].start;
+        audio.currentTime = wordTime;
+      }
+      // Scroll word into view
+      if (wordSpans[highlight.word_start]) {
+        scrollWordIntoView(wordSpans[highlight.word_start]);
+      }
+    };
+
+    if (chapterIdx === currentChapterIndex) {
+      doJump();
+    } else {
+      loadChapter(chapterIdx).then(doJump);
+    }
+  }
+
+  function applySavedHighlightsToDOM() {
+    if (!manifest) return;
+    const chapter = manifest.chapters[currentChapterIndex];
+    const relevant = savedHighlights.filter(
+      (h) => h.book_slug === manifest.slug && h.chapter_index === chapter.index
+    );
+
+    relevant.forEach((h) => {
+      for (let i = h.word_start; i <= h.word_end && i < wordSpans.length; i++) {
+        wordSpans[i].classList.add("saved-highlight");
+        wordSpans[i].dataset.highlightId = h.id;
+      }
+    });
+  }
+
+  function renderHighlightsList() {
+    highlightsList.innerHTML = "";
+
+    const bookHighlights = savedHighlights.filter(
+      (h) => h.book_slug === manifest?.slug
+    );
+
+    if (bookHighlights.length === 0) {
+      highlightsList.innerHTML =
+        '<p class="no-highlights">No highlights saved yet. Tap any word while reading to start a selection.</p>';
+      return;
+    }
+
+    bookHighlights.forEach((h) => {
+      const item = document.createElement("div");
+      item.className = "highlight-item";
+      item.innerHTML = `
+        <div class="highlight-item__chapter">${escHtml(h.chapter_title)}</div>
+        <blockquote class="highlight-item__text">${escHtml(h.text)}</blockquote>
+        <div class="highlight-item__footer">
+          <span class="highlight-item__date">${formatDate(h.saved_at)}</span>
+          <button class="btn btn--ghost-sm" data-id="${escHtml(h.id)}" aria-label="Delete highlight">Delete</button>
+        </div>
+      `;
+
+      item.querySelector("blockquote").addEventListener("click", () => jumpToHighlight(h));
+      item.querySelector("button").addEventListener("click", (e) => {
+        deleteHighlight(e.currentTarget.dataset.id);
+      });
+
+      highlightsList.appendChild(item);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // localStorage persistence
+  // ---------------------------------------------------------------------------
+
+  function loadSavedHighlights() {
+    try {
+      const raw = localStorage.getItem("audiobook-highlights");
+      savedHighlights = raw ? JSON.parse(raw) : [];
+    } catch (e) {
+      savedHighlights = [];
+    }
+  }
+
+  function persistHighlights() {
+    try {
+      localStorage.setItem("audiobook-highlights", JSON.stringify(savedHighlights));
+    } catch (e) {
+      console.warn("Could not persist highlights:", e);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Utilities
+  // ---------------------------------------------------------------------------
+
+  function formatTime(seconds) {
+    if (!isFinite(seconds) || seconds < 0) return "0:00";
+    const m = Math.floor(seconds / 60);
+    const s = Math.floor(seconds % 60);
+    return `${m}:${s.toString().padStart(2, "0")}`;
+  }
+
+  function formatDate(iso) {
+    try {
+      return new Date(iso).toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+    } catch (e) {
+      return iso;
+    }
+  }
+
+  function escHtml(str) {
+    if (typeof str !== "string") return "";
+    return str
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Boot
+  // ---------------------------------------------------------------------------
+
+  // Hide player layout until loaded
+  playerLayout.style.display = "none";
+
+  init();
+})();
