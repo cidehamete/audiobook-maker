@@ -1,6 +1,6 @@
 fastapi
 uvicorn[standard]
-kokoro>=0.9.4
+kokoro>=0.7.0
 soundfile
 torch
 pydub
@@ -13,3 +13,4 @@ python-multipart
 beautifulsoup4
 lxml
 numpy
+nltk

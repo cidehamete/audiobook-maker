@@ -10,12 +10,19 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
+import nltk
 import numpy as np
 import soundfile as sf
 import torch
 
 from config import Voice, VOICE_SAMPLE_TEXT
 from extractors import Chapter
+
+# Download punkt tokenizer data if not already present
+try:
+    nltk.data.find("tokenizers/punkt_tab")
+except LookupError:
+    nltk.download("punkt_tab", quiet=True)
 
 logger = logging.getLogger(__name__)
 
@@ -33,51 +40,29 @@ def _get_device() -> str:
 # Text chunking
 # ---------------------------------------------------------------------------
 
-def _split_into_chunks(text: str, max_chars: int = 500) -> List[str]:
-    """Split text into chunks of at most max_chars characters, breaking at
-    sentence boundaries where possible."""
-    if len(text) <= max_chars:
-        return [text]
-
-    # Try to split on sentence boundaries: ., !, ?
-    # Then on commas, then on spaces.
+def _split_into_chunks(text: str, max_chars: int = 300) -> List[str]:
+    """Split text into chunks using sentence boundaries (nltk), grouping
+    sentences together until the next sentence would exceed max_chars.
+    Never breaks mid-sentence."""
+    sentences = nltk.sent_tokenize(text)
     chunks: List[str] = []
-    remaining = text
+    current = ""
 
-    while len(remaining) > max_chars:
-        # Look for a sentence boundary within the window
-        window = remaining[:max_chars]
+    for sentence in sentences:
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        # If a single sentence exceeds max_chars, send it alone
+        if not current:
+            current = sentence
+        elif len(current) + 1 + len(sentence) <= max_chars:
+            current += " " + sentence
+        else:
+            chunks.append(current)
+            current = sentence
 
-        # Try sentence-ending punctuation (searching backward from end of window)
-        split_pos = -1
-        for punct in [".", "!", "?"]:
-            pos = window.rfind(punct)
-            if pos > max_chars // 2:  # Don't split too early
-                split_pos = max(split_pos, pos)
-
-        if split_pos == -1:
-            # Fall back to comma
-            pos = window.rfind(",")
-            if pos > max_chars // 3:
-                split_pos = pos
-
-        if split_pos == -1:
-            # Fall back to space
-            pos = window.rfind(" ")
-            if pos > 0:
-                split_pos = pos
-
-        if split_pos == -1:
-            # Hard break
-            split_pos = max_chars - 1
-
-        chunk = remaining[: split_pos + 1].strip()
-        if chunk:
-            chunks.append(chunk)
-        remaining = remaining[split_pos + 1 :].strip()
-
-    if remaining:
-        chunks.append(remaining)
+    if current:
+        chunks.append(current)
 
     return chunks
 
@@ -146,7 +131,7 @@ def _generate_chapter_audio(
 
         try:
             # KPipeline yields (graphemes, phonemes, audio) tuples
-            for result in pipeline(chunk, voice=voice_id):
+            for result in pipeline(chunk, voice=voice_id, speed=0.95):
                 if isinstance(result, tuple) and len(result) == 3:
                     gs, ps, audio = result
                 elif hasattr(result, "graphemes") and hasattr(result, "audio"):
@@ -189,7 +174,7 @@ def _save_mp3(audio: np.ndarray, sample_rate: int, mp3_path: str) -> None:
     try:
         sf.write(tmp_path, audio, sample_rate)
         seg = AudioSegment.from_wav(tmp_path)
-        seg.export(mp3_path, format="mp3", bitrate="128k")
+        seg.export(mp3_path, format="mp3", bitrate="256k")
     finally:
         try:
             os.unlink(tmp_path)
