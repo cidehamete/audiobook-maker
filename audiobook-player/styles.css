@@ -11,6 +11,9 @@
   padding: 0;
 }
 
+/* Ensure [hidden] always wins over display rules in this stylesheet */
+[hidden] { display: none !important; }
+
 :root {
   --color-bg:            #0f0f11;
   --color-surface:       #1a1a1f;
