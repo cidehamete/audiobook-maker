@@ -105,6 +105,24 @@
   <!-- Hidden audio element -->
   <audio id="audio-player" preload="metadata"></audio>
 
-  <script src="player.js?v=2"></script>
+  <script>
+    // Global error catcher — shows the real error on screen instead of the default message
+    function _showDiagError(msg) {
+      var el = document.getElementById('error-message');
+      var overlay = document.getElementById('error-overlay');
+      var loading = document.getElementById('loading-overlay');
+      if (el) el.textContent = msg;
+      if (overlay) overlay.removeAttribute('hidden');
+      if (loading) loading.setAttribute('hidden', '');
+    }
+    window.onerror = function(msg, src, line) {
+      _showDiagError('JS error: ' + msg + ' (line ' + line + ')');
+      return true;
+    };
+    window.addEventListener('unhandledrejection', function(e) {
+      _showDiagError('Unhandled error: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason)));
+    });
+  </script>
+  <script src="player.js?v=3"></script>
 </body>
 </html>
