@@ -210,7 +210,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Text rendering
+  // Text rendering (markdown-aware)
   // ---------------------------------------------------------------------------
 
   function renderChapterText(text, words) {
@@ -218,7 +218,6 @@
     wordSpans = [];
 
     if (!text) {
-      // Fall back to rendering words from timestamps
       if (words && words.length > 0) {
         text = words.map((w) => w.word).join(" ");
       } else {
@@ -227,37 +226,107 @@
       }
     }
 
-    // Split text into paragraphs
-    const paragraphs = text.split(/\n\n+/);
+    // Parse markdown → HTML using marked.js (CDN), fall back to plain paragraphs
+    let html;
+    if (typeof marked !== "undefined") {
+      html = marked.parse(text, { mangle: false, headerIds: false });
+    } else {
+      html = text
+        .split(/\n\n+/)
+        .map((p) => `<p>${p.trim()}</p>`)
+        .join("\n");
+    }
+
+    const temp = document.createElement("div");
+    temp.innerHTML = html;
+
     let globalWordIdx = 0;
+    const HEADING_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
 
-    paragraphs.forEach((para) => {
-      const p = document.createElement("p");
-      p.className = "text-para";
-
-      // Split paragraph into tokens (words + surrounding punctuation)
-      const tokens = para.trim().split(/\s+/);
-
-      tokens.forEach((token, tokenIdx) => {
-        if (!token) return;
-
-        const span = document.createElement("span");
-        span.className = "word";
-        span.dataset.wordIndex = globalWordIdx;
-        span.textContent = token + (tokenIdx < tokens.length - 1 ? " " : "");
-
-        const capturedIdx = globalWordIdx;
-        span.addEventListener("click", () => onWordClick(capturedIdx));
-
-        wordSpans.push(span);
-        p.appendChild(span);
-        globalWordIdx++;
-      });
-
-      if (p.childNodes.length > 0) {
-        textArea.appendChild(p);
+    // Recursively walk parsed DOM. Wrap every text-node word in a <span>.
+    // isHeading = true means we're inside a heading (no current-word highlight).
+    function processNode(node, isHeading, outputParent) {
+      // Text node: tokenize and wrap each word
+      if (node.nodeType === Node.TEXT_NODE) {
+        const raw = node.textContent;
+        if (!raw) return;
+        const tokens = raw.split(/(\s+)/);
+        for (const token of tokens) {
+          if (/^\s*$/.test(token)) {
+            outputParent.appendChild(document.createTextNode(token));
+          } else {
+            const span = document.createElement("span");
+            span.className = "word";
+            span.dataset.wordIndex = globalWordIdx;
+            if (isHeading) span.dataset.heading = "true";
+            span.textContent = token;
+            wordSpans.push(span);
+            outputParent.appendChild(span);
+            globalWordIdx++;
+          }
+        }
+        return;
       }
-    });
+
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+      const tag = node.tagName.toLowerCase();
+
+      // Horizontal rule: just insert, no word spans
+      if (tag === "hr") {
+        const hr = document.createElement("hr");
+        hr.className = "text-hr";
+        outputParent.appendChild(hr);
+        return;
+      }
+
+      // Map marked's output tags to our styled elements
+      let el;
+      let childIsHeading = isHeading;
+      switch (tag) {
+        case "h1":
+          el = document.createElement("h2");
+          el.className = "text-heading-1";
+          childIsHeading = true;
+          break;
+        case "h2":
+          el = document.createElement("h3");
+          el.className = "text-heading-2";
+          childIsHeading = true;
+          break;
+        case "h3": case "h4": case "h5": case "h6":
+          el = document.createElement("h4");
+          el.className = "text-heading-2";
+          childIsHeading = true;
+          break;
+        case "p":
+          el = document.createElement("p");
+          el.className = "text-para";
+          break;
+        case "em": case "i":
+          el = document.createElement("em");
+          break;
+        case "strong": case "b":
+          el = document.createElement("strong");
+          break;
+        case "blockquote":
+          el = document.createElement("blockquote");
+          el.className = "text-blockquote";
+          break;
+        default:
+          el = document.createElement("span");
+          break;
+      }
+
+      for (const child of node.childNodes) {
+        processNode(child, childIsHeading, el);
+      }
+      outputParent.appendChild(el);
+    }
+
+    for (const child of temp.childNodes) {
+      processNode(child, false, textArea);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -494,26 +563,121 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Word-level highlight selection
+  // Word-level highlight selection (drag to select)
   // ---------------------------------------------------------------------------
 
-  function onWordClick(wordIdx) {
-    if (highlightStart === null) {
-      // First tap: start selection
-      highlightStart = wordIdx;
-      highlightEnd = wordIdx;
-      updateHighlightSelectionDOM();
-    } else {
-      // Second tap: complete selection
-      highlightEnd = wordIdx;
-      if (highlightEnd < highlightStart) {
-        [highlightStart, highlightEnd] = [highlightEnd, highlightStart];
-      }
-      updateHighlightSelectionDOM();
-      pendingHighlight = { start: highlightStart, end: highlightEnd };
-      saveHighlightBar.hidden = false;
+  // Seek audio to the word's timestamp on a single tap/click
+  function onWordSeek(wordIdx) {
+    if (timestampData && timestampData.words && timestampData.words[wordIdx]) {
+      audio.currentTime = timestampData.words[wordIdx].start;
     }
   }
+
+  // Drag state
+  let dragAnchor = null;   // word index where the drag started
+  let isDragging = false;  // true once the finger/mouse has moved to a different word
+  let mouseDown = false;
+
+  function getWordIdxFromPoint(x, y) {
+    const el = document.elementFromPoint(x, y);
+    if (!el) return null;
+    const word = el.classList.contains("word") ? el : el.closest(".word");
+    if (!word) return null;
+    const idx = parseInt(word.dataset.wordIndex);
+    return isNaN(idx) ? null : idx;
+  }
+
+  function extendDragSelection(idx) {
+    const lo = Math.min(dragAnchor, idx);
+    const hi = Math.max(dragAnchor, idx);
+    highlightStart = lo;
+    highlightEnd = hi;
+    updateHighlightSelectionDOM();
+  }
+
+  // ---- Touch events (mobile) ----
+  textArea.addEventListener("touchstart", (e) => {
+    const idx = getWordIdxFromPoint(e.touches[0].clientX, e.touches[0].clientY);
+    if (idx === null) return;
+    dragAnchor = idx;
+    isDragging = false;
+    // Show single-word selection to give immediate feedback
+    highlightStart = idx;
+    highlightEnd = idx;
+    updateHighlightSelectionDOM();
+  }, { passive: true });
+
+  textArea.addEventListener("touchmove", (e) => {
+    if (dragAnchor === null) return;
+    const idx = getWordIdxFromPoint(e.touches[0].clientX, e.touches[0].clientY);
+    if (idx === null || idx === highlightEnd) return;
+    // Only prevent scroll once we've confirmed it's a cross-word drag
+    if (idx !== dragAnchor) {
+      isDragging = true;
+      e.preventDefault();
+    }
+    extendDragSelection(idx);
+  }, { passive: false });
+
+  textArea.addEventListener("touchend", () => {
+    if (dragAnchor === null) return;
+    if (isDragging && highlightStart !== highlightEnd) {
+      // Drag completed across multiple words — offer save
+      pendingHighlight = { start: highlightStart, end: highlightEnd };
+      saveHighlightBar.hidden = false;
+    } else {
+      // Single tap — seek audio, clear visual selection
+      onWordSeek(dragAnchor);
+      clearHighlightSelection();
+    }
+    dragAnchor = null;
+    isDragging = false;
+  });
+
+  // ---- Mouse events (desktop) ----
+  textArea.addEventListener("mousedown", (e) => {
+    const idx = getWordIdxFromPoint(e.clientX, e.clientY);
+    if (idx === null) return;
+    mouseDown = true;
+    dragAnchor = idx;
+    isDragging = false;
+    highlightStart = idx;
+    highlightEnd = idx;
+    updateHighlightSelectionDOM();
+    e.preventDefault(); // prevent native text selection
+  });
+
+  document.addEventListener("mousemove", (e) => {
+    if (!mouseDown || dragAnchor === null) return;
+    const idx = getWordIdxFromPoint(e.clientX, e.clientY);
+    if (idx === null || idx === highlightEnd) return;
+    if (idx !== dragAnchor) isDragging = true;
+    extendDragSelection(idx);
+  });
+
+  document.addEventListener("mouseup", (e) => {
+    if (!mouseDown) return;
+    mouseDown = false;
+    if (isDragging && highlightStart !== highlightEnd) {
+      pendingHighlight = { start: highlightStart, end: highlightEnd };
+      saveHighlightBar.hidden = false;
+    } else {
+      onWordSeek(dragAnchor);
+      clearHighlightSelection();
+    }
+    dragAnchor = null;
+    isDragging = false;
+  });
+
+  // Tap/click on non-word area cancels pending selection
+  document.addEventListener("click", (e) => {
+    if (
+      e.target.closest(".word") ||
+      e.target.closest(".save-highlight-bar") ||
+      e.target.closest(".controls-bar")
+    ) return;
+    clearHighlightSelection();
+  });
 
   function updateHighlightSelectionDOM() {
     wordSpans.forEach((span, idx) => {
@@ -558,6 +722,7 @@
 
     savedHighlights.push(highlight);
     persistHighlights();
+    console.log("[Highlights] Saved:", highlight, "| Total saved:", savedHighlights.length);
 
     // Apply amber class to the selected words
     wordSpans.forEach((span, idx) => {
@@ -615,8 +780,10 @@
     const relevant = savedHighlights.filter(
       (h) => h.book_slug === manifest.slug && h.chapter_index === chapter.index
     );
+    console.log("[Highlights] Applying", relevant.length, "highlight(s) to DOM for chapter", chapter.index, "| wordSpans.length:", wordSpans.length);
 
     relevant.forEach((h) => {
+      console.log("[Highlights] Applying highlight id:", h.id, "words", h.word_start, "→", h.word_end);
       for (let i = h.word_start; i <= h.word_end && i < wordSpans.length; i++) {
         wordSpans[i].classList.add("saved-highlight");
         wordSpans[i].dataset.highlightId = h.id;
@@ -666,7 +833,9 @@
     try {
       const raw = localStorage.getItem("audiobook-highlights");
       savedHighlights = raw ? JSON.parse(raw) : [];
+      console.log("[Highlights] Loaded from localStorage:", savedHighlights.length, "highlights", savedHighlights);
     } catch (e) {
+      console.warn("[Highlights] Could not load highlights:", e);
       savedHighlights = [];
     }
   }
@@ -674,8 +843,9 @@
   function persistHighlights() {
     try {
       localStorage.setItem("audiobook-highlights", JSON.stringify(savedHighlights));
+      console.log("[Highlights] Persisted to localStorage:", savedHighlights.length, "highlights");
     } catch (e) {
-      console.warn("Could not persist highlights:", e);
+      console.warn("[Highlights] Could not persist highlights:", e);
     }
   }
 
