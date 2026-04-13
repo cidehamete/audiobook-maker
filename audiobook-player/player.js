@@ -51,9 +51,12 @@
   const chapterTitleText= document.getElementById("chapter-title-text");
   const textArea        = document.getElementById("text-area");
 
-  const saveHighlightBar  = document.getElementById("save-highlight-bar");
-  const saveHighlightBtn  = document.getElementById("save-highlight-btn");
-  const cancelHighlightBtn= document.getElementById("cancel-highlight-btn");
+  const saveHighlightBar    = document.getElementById("save-highlight-bar");
+  const saveHighlightBtn    = document.getElementById("save-highlight-btn");
+  const copyHighlightBtn    = document.getElementById("copy-highlight-btn");
+  const cancelHighlightBtn  = document.getElementById("cancel-highlight-btn");
+  const selectionModeBanner = document.getElementById("selection-mode-banner");
+  const exportHighlightsBtn = document.getElementById("export-highlights-btn");
 
   const audio         = document.getElementById("audio-player");
   const playPauseBtn  = document.getElementById("play-pause-btn");
@@ -506,9 +509,13 @@
       closeHighlightsPanel();
     });
 
-    // Save highlight actions
+    // Save / copy / cancel highlight actions
     saveHighlightBtn.addEventListener("click", saveCurrentHighlight);
+    copyHighlightBtn.addEventListener("click", copyCurrentHighlight);
     cancelHighlightBtn.addEventListener("click", clearHighlightSelection);
+
+    // Export highlights
+    exportHighlightsBtn.addEventListener("click", exportHighlightsAsDocx);
   }
 
   function setSpeed(speed, save) {
@@ -584,12 +591,17 @@
   }
 
   // ---- Touch selection state ----
-  let isSelecting = false;      // long-press has activated selection mode
+  let isSelecting = false;      // selection mode is active
   let selectionAnchor = null;   // word index that anchors the selection
   let longPressTimer = null;
   let longPressWordIdx = null;
 
-  // Problem B: rAF batching — store pending range, only commit to DOM once per frame
+  // Double-tap detection
+  let lastTapWordIdx = null;
+  let lastTapTimestamp = 0;
+  const DOUBLE_TAP_MS = 350;
+
+  // rAF batching — only commit DOM changes once per frame
   let rafScheduled = false;
   let rafPendingStart = null;
   let rafPendingEnd = null;
@@ -608,66 +620,66 @@
     }
   }
 
+  function enterSelectionMode(anchorIdx) {
+    isSelecting = true;
+    selectionAnchor = anchorIdx;
+    scheduleSelectionRender(anchorIdx, anchorIdx);
+    selectionModeBanner.hidden = false;
+    saveHighlightBar.hidden = true;
+    if (navigator.vibrate) navigator.vibrate(40);
+  }
+
   function abortTouchSelection() {
     if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
     isSelecting = false;
     selectionAnchor = null;
     longPressWordIdx = null;
+    lastTapWordIdx = null;
+    lastTapTimestamp = 0;
     rafScheduled = false;
     clearHighlightSelection();
   }
-
-  // Problem A + Problem E: both listeners { passive: false } so preventDefault works.
-  // Problem E: touchcancel cleans up cleanly.
 
   textArea.addEventListener("touchstart", (e) => {
     const touch = e.touches[0];
     const idx = getWordIdxFromPoint(touch.clientX, touch.clientY);
 
     if (idx === null) {
-      // Tapped blank area while selecting — abort
       if (isSelecting) abortTouchSelection();
       return;
     }
 
     if (isSelecting) {
-      // Already in selection mode: block scroll, re-anchor from new touch
+      // Block scroll and handle word tap in touchend
       e.preventDefault();
-      selectionAnchor = idx;
-      scheduleSelectionRender(idx, idx);
+      longPressWordIdx = idx;
       return;
     }
 
-    // Start 500ms long-press timer — if touchmove fires first the timer is cancelled
-    // so normal scrolling is unaffected
+    // Start 250ms long-press timer for drag-style selection
     longPressWordIdx = idx;
     longPressTimer = setTimeout(() => {
       longPressTimer = null;
-      isSelecting = true;
-      selectionAnchor = longPressWordIdx;
-      scheduleSelectionRender(longPressWordIdx, longPressWordIdx);
-      // Haptic feedback — supported on Android, silently ignored on iOS Safari
-      if (navigator.vibrate) navigator.vibrate(50);
-    }, 500);
+      enterSelectionMode(longPressWordIdx);
+    }, 250);
   }, { passive: false });
 
   textArea.addEventListener("touchmove", (e) => {
-    // Any movement before timer fires = the user is scrolling, not selecting
+    // Any movement before timer fires = scrolling — cancel long-press
     if (longPressTimer) {
       clearTimeout(longPressTimer);
       longPressTimer = null;
       longPressWordIdx = null;
     }
 
-    if (!isSelecting) return; // not in selection mode — let scroll happen normally
+    if (!isSelecting) return;
 
-    e.preventDefault(); // Problem A: block scroll while actively selecting
+    e.preventDefault(); // block scroll while actively selecting
 
     const touch = e.touches[0];
     const idx = getWordIdxFromPoint(touch.clientX, touch.clientY);
     if (idx === null) return;
 
-    // Problem B: batch via rAF, not direct DOM write on every event
     scheduleSelectionRender(
       Math.min(selectionAnchor, idx),
       Math.max(selectionAnchor, idx)
@@ -676,29 +688,52 @@
 
   textArea.addEventListener("touchend", () => {
     if (longPressTimer) {
-      // Timer never fired — was a tap, not a long-press → seek audio
+      // Short tap (timer didn't fire) — check for double-tap or seek
       clearTimeout(longPressTimer);
       longPressTimer = null;
       const idx = longPressWordIdx;
       longPressWordIdx = null;
-      if (idx !== null) onWordSeek(idx);
+
+      if (idx !== null) {
+        const now = Date.now();
+        if (lastTapWordIdx === idx && now - lastTapTimestamp < DOUBLE_TAP_MS) {
+          // Double-tap — enter selection mode
+          lastTapWordIdx = null;
+          lastTapTimestamp = 0;
+          enterSelectionMode(idx);
+        } else {
+          // Single tap — seek audio
+          onWordSeek(idx);
+          lastTapWordIdx = idx;
+          lastTapTimestamp = now;
+        }
+      }
       return;
     }
 
     if (!isSelecting) return;
 
-    // Long-press drag completed — offer save if range selected
+    // Check if this was a tap in selection mode (extend selection)
+    const idx = longPressWordIdx;
+    longPressWordIdx = null;
+
+    if (idx !== null && highlightStart !== null) {
+      // Tap extended the selection — update range
+      const start = Math.min(selectionAnchor, idx);
+      const end = Math.max(selectionAnchor, idx);
+      highlightStart = start;
+      highlightEnd = end;
+      updateHighlightSelectionDOM();
+    }
+
+    // Show save bar whenever there's an active selection
     if (highlightStart !== null && highlightEnd !== null) {
       pendingHighlight = { start: highlightStart, end: highlightEnd };
       saveHighlightBar.hidden = false;
     }
-
-    isSelecting = false;
-    selectionAnchor = null;
-    longPressWordIdx = null;
+    // Stay in selection mode so user can extend further if needed
   });
 
-  // Problem E: touchcancel (phone call, too many touch points, etc.) — abort cleanly
   textArea.addEventListener("touchcancel", () => {
     abortTouchSelection();
   });
@@ -768,7 +803,10 @@
     highlightStart = null;
     highlightEnd = null;
     pendingHighlight = null;
+    isSelecting = false;
+    selectionAnchor = null;
     saveHighlightBar.hidden = true;
+    selectionModeBanner.hidden = true;
     wordSpans.forEach((span) => span.classList.remove("selecting"));
   }
 
@@ -809,6 +847,30 @@
     });
 
     clearHighlightSelection();
+  }
+
+  async function copyCurrentHighlight() {
+    if (!pendingHighlight) return;
+    const { start, end } = pendingHighlight;
+    const text = wordSpans.slice(start, end + 1).map((s) => s.textContent.trim()).join(" ").replace(/\s+([.,;:!?])/g, "$1");
+    await copyTextToClipboard(text, copyHighlightBtn);
+  }
+
+  async function copyTextToClipboard(text, btn) {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (btn) {
+        const original = btn.textContent;
+        btn.textContent = "Copied!";
+        btn.classList.add("copied");
+        setTimeout(() => {
+          btn.textContent = original;
+          btn.classList.remove("copied");
+        }, 1500);
+      }
+    } catch (e) {
+      console.warn("Clipboard write failed:", e);
+    }
   }
 
   function deleteHighlight(id) {
@@ -900,6 +962,16 @@
       dateEl.className = "highlight-item__date";
       dateEl.textContent = formatDate(h.saved_at);
 
+      // Copy button
+      const copyBtn = document.createElement("button");
+      copyBtn.className = "btn btn--copy-sm";
+      copyBtn.setAttribute("aria-label", "Copy highlight text");
+      copyBtn.textContent = "Copy";
+      copyBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        copyTextToClipboard(h.text, copyBtn);
+      });
+
       // Delete button with two-tap confirmation
       const deleteBtn = document.createElement("button");
       deleteBtn.className = "btn btn--ghost-sm";
@@ -910,12 +982,10 @@
       deleteBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         if (confirmTimer) {
-          // Second tap within 2s — confirm delete
           clearTimeout(confirmTimer);
           confirmTimer = null;
           deleteHighlight(h.id);
         } else {
-          // First tap — show confirmation state
           deleteBtn.textContent = "Delete?";
           deleteBtn.classList.add("btn--delete-confirm");
           confirmTimer = setTimeout(() => {
@@ -929,12 +999,105 @@
       });
 
       footer.appendChild(dateEl);
+      footer.appendChild(copyBtn);
       footer.appendChild(deleteBtn);
       item.appendChild(chapterEl);
       item.appendChild(textEl);
       item.appendChild(footer);
       highlightsList.appendChild(item);
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Export highlights as .docx
+  // ---------------------------------------------------------------------------
+
+  async function exportHighlightsAsDocx() {
+    if (!manifest) return;
+
+    const bookHighlights = savedHighlights.filter((h) => h.book_slug === manifest.slug);
+    if (bookHighlights.length === 0) {
+      alert("No highlights to export yet.");
+      return;
+    }
+
+    if (!window.docx) {
+      alert("docx library not loaded. Please check your internet connection.");
+      return;
+    }
+
+    const { Document, Paragraph, TextRun, HeadingLevel, Packer, BorderStyle } = window.docx;
+
+    // Group highlights by chapter, preserving chapter order
+    const chapterOrder = manifest.chapters.map((c) => c.title);
+    const byChapter = {};
+    bookHighlights.forEach((h) => {
+      if (!byChapter[h.chapter_title]) byChapter[h.chapter_title] = [];
+      byChapter[h.chapter_title].push(h);
+    });
+    const sortedChapters = [
+      ...chapterOrder.filter((t) => byChapter[t]),
+      ...Object.keys(byChapter).filter((t) => !chapterOrder.includes(t)),
+    ];
+
+    const children = [];
+
+    // Document title
+    children.push(
+      new Paragraph({
+        children: [new TextRun({ text: manifest.title, bold: true, size: 36 })],
+        spacing: { after: 120 },
+      })
+    );
+    children.push(
+      new Paragraph({
+        children: [new TextRun({ text: "Highlights", color: "888888", size: 24 })],
+        spacing: { after: 400 },
+      })
+    );
+
+    // One section per chapter
+    sortedChapters.forEach((chapterTitle) => {
+      const highlights = byChapter[chapterTitle];
+
+      // Chapter heading
+      children.push(
+        new Paragraph({
+          children: [new TextRun({ text: chapterTitle, bold: true, size: 26 })],
+          spacing: { before: 320, after: 160 },
+          border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: "CCCCCC", space: 8 } },
+        })
+      );
+
+      highlights.forEach((h) => {
+        // Quote paragraph with left border
+        children.push(
+          new Paragraph({
+            children: [new TextRun({ text: `\u201C${h.text}\u201D`, italics: true, size: 22 })],
+            spacing: { before: 120, after: 120 },
+            indent: { left: 360 },
+            border: { left: { style: BorderStyle.SINGLE, size: 12, color: "F5A623", space: 12 } },
+          })
+        );
+      });
+    });
+
+    const doc = new Document({ sections: [{ children }] });
+
+    try {
+      const blob = await Packer.toBlob(doc);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${manifest.title} Highlights.docx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error("Export failed:", err);
+      alert("Export failed: " + err.message);
+    }
   }
 
   // ---------------------------------------------------------------------------

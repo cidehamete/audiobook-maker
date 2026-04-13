@@ -37,6 +37,7 @@
   <div class="highlights-panel" id="highlights-panel" aria-label="Saved highlights" hidden>
     <div class="drawer__header">
       <h2 class="drawer__title">Highlights</h2>
+      <button class="btn btn--export" id="export-highlights-btn" aria-label="Export highlights">Export .docx</button>
       <button class="icon-btn" id="close-highlights-btn" aria-label="Close highlights">✕</button>
     </div>
     <div class="highlights-list" id="highlights-list"></div>
@@ -62,9 +63,13 @@
       <!-- Chapter text rendered here as word spans -->
     </main>
 
-    <!-- Floating "Save Highlight" button -->
+    <!-- Selection mode banner -->
+    <div class="selection-mode-banner" id="selection-mode-banner" hidden>Tap a word to extend · Tap again to save</div>
+
+    <!-- Floating save / copy / cancel bar -->
     <div class="save-highlight-bar" id="save-highlight-bar" hidden>
-      <button class="btn btn--amber" id="save-highlight-btn">Save Highlight</button>
+      <button class="btn btn--amber" id="save-highlight-btn">Save</button>
+      <button class="btn btn--ghost-light" id="copy-highlight-btn">Copy</button>
       <button class="btn btn--ghost-light" id="cancel-highlight-btn">Cancel</button>
     </div>
 
@@ -124,6 +129,7 @@
     });
   </script>
   <script src="https://cdn.jsdelivr.net/npm/marked@9/marked.min.js"></script>
-  <script src="player.js?v=4"></script>
+  <script src="https://unpkg.com/docx@8/build/index.js"></script>
+  <script src="player.js?v=5"></script>
 </body>
 </html>
