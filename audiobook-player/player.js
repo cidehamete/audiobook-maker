@@ -25,6 +25,13 @@
   // Saved highlights: array of objects
   let savedHighlights = [];
 
+  // Sentence-level highlighting
+  let sentences = [];           // array of { startIndex, endIndex } into timestampData.words
+  let currentSentenceIndex = -1;
+
+  // Progress auto-save
+  let lastSavedPosition = null;
+
   // ---------------------------------------------------------------------------
   // DOM refs
   // ---------------------------------------------------------------------------
@@ -98,7 +105,10 @@
     setupControls();
     hideLoading();
 
-    await loadChapter(0);
+    // Auto-save position every 30 seconds
+    setInterval(saveProgress, 30_000);
+
+    resumeProgress();
   }
 
   // ---------------------------------------------------------------------------
@@ -157,10 +167,15 @@
     currentChapterIndex = idx;
     const chapter = manifest.chapters[idx];
 
+    // Save progress before leaving current chapter
+    saveProgress();
+
     // Stop current audio
     audio.pause();
     audio.src = "";
     currentWordIndex = -1;
+    currentSentenceIndex = -1;
+    sentences = [];
     wordSpans = [];
     clearHighlightSelection();
 
@@ -198,6 +213,9 @@
     // Render text
     renderChapterText(chapterText, timestampData.words);
 
+    // Build sentence groups from timestamp words
+    sentences = buildSentences(timestampData.words || []);
+
     // Apply saved highlights for this chapter
     applySavedHighlightsToDOM();
 
@@ -210,6 +228,9 @@
 
     loadingOverlay.hidden = true;
     playerLayout.style.opacity = "";
+
+    // Update lock-screen / AirPods controls
+    updateMediaSession(chapter);
   }
 
   // ---------------------------------------------------------------------------
@@ -353,6 +374,17 @@
         setCurrentWord(idx);
       }
     }
+
+    // Keep lock-screen scrubber accurate
+    if ("mediaSession" in navigator && audio.duration && isFinite(audio.duration)) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: audio.duration,
+          playbackRate: audio.playbackRate,
+          position: t,
+        });
+      } catch (e) { /* ignore if not supported */ }
+    }
   });
 
   audio.addEventListener("loadedmetadata", () => {
@@ -382,6 +414,7 @@
   audio.addEventListener("pause", () => {
     playPauseBtn.textContent = "▶";
     playPauseBtn.setAttribute("aria-label", "Play");
+    saveProgress();
   });
 
   function binarySearchWord(words, time) {
@@ -405,12 +438,43 @@
   }
 
   function setCurrentWord(idx) {
-    // Clear previous
+    // Clear previous word
     if (currentWordIndex >= 0 && currentWordIndex < wordSpans.length) {
       wordSpans[currentWordIndex].classList.remove("current-word");
     }
 
     currentWordIndex = idx;
+
+    // Update sentence-level highlighting
+    if (idx >= 0 && sentences.length > 0) {
+      const sentIdx = sentences.findIndex(s => idx >= s.startIndex && idx <= s.endIndex);
+      if (sentIdx !== currentSentenceIndex) {
+        // Clear old sentence spans
+        if (currentSentenceIndex >= 0 && currentSentenceIndex < sentences.length) {
+          const old = sentences[currentSentenceIndex];
+          for (let i = old.startIndex; i <= old.endIndex && i < wordSpans.length; i++) {
+            wordSpans[i].classList.remove("current-sentence");
+          }
+        }
+        // Apply new sentence spans
+        currentSentenceIndex = sentIdx;
+        if (sentIdx >= 0) {
+          const s = sentences[sentIdx];
+          for (let i = s.startIndex; i <= s.endIndex && i < wordSpans.length; i++) {
+            wordSpans[i].classList.add("current-sentence");
+          }
+        }
+      }
+    } else if (idx < 0 && currentSentenceIndex >= 0) {
+      // Playback stopped — clear sentence highlight
+      if (currentSentenceIndex < sentences.length) {
+        const old = sentences[currentSentenceIndex];
+        for (let i = old.startIndex; i <= old.endIndex && i < wordSpans.length; i++) {
+          wordSpans[i].classList.remove("current-sentence");
+        }
+      }
+      currentSentenceIndex = -1;
+    }
 
     if (idx >= 0 && idx < wordSpans.length) {
       const span = wordSpans[idx];
@@ -435,6 +499,85 @@
 
     if (relTop < viewTop || relTop > viewBottom) {
       textArea.scrollTo({ top: Math.max(0, targetScroll), behavior: "smooth" });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sentence builder
+  // ---------------------------------------------------------------------------
+
+  function buildSentences(words) {
+    const result = [];
+    if (!words || words.length === 0) return result;
+    let startIndex = 0;
+    for (let i = 0; i < words.length; i++) {
+      if (/[.!?]$/.test(words[i].word) || i === words.length - 1) {
+        result.push({ startIndex, endIndex: i });
+        startIndex = i + 1;
+      }
+    }
+    return result;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Media Session API (lock screen / AirPods controls)
+  // ---------------------------------------------------------------------------
+
+  function updateMediaSession(chapter) {
+    if (!("mediaSession" in navigator)) return;
+
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: chapter.title,
+      artist: manifest.voice_name || "",
+      album: manifest.title || "",
+    });
+
+    navigator.mediaSession.setActionHandler("previoustrack", () => {
+      if (currentChapterIndex > 0) loadChapter(currentChapterIndex - 1);
+    });
+    navigator.mediaSession.setActionHandler("nexttrack", () => {
+      if (currentChapterIndex < manifest.chapters.length - 1)
+        loadChapter(currentChapterIndex + 1);
+    });
+    navigator.mediaSession.setActionHandler("seekbackward", ({ seekOffset }) => {
+      audio.currentTime = Math.max(0, audio.currentTime - (seekOffset ?? 30));
+    });
+    navigator.mediaSession.setActionHandler("seekforward", ({ seekOffset }) => {
+      audio.currentTime = Math.min(audio.duration || Infinity, audio.currentTime + (seekOffset ?? 30));
+    });
+    navigator.mediaSession.setActionHandler("seekto", ({ seekTime }) => {
+      if (seekTime != null) audio.currentTime = seekTime;
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Progress auto-save / resume
+  // ---------------------------------------------------------------------------
+
+  function saveProgress() {
+    if (!manifest) return;
+    const progress = {
+      book_slug: manifest.slug,
+      chapter_index: currentChapterIndex,
+      audio_time: audio.currentTime,
+      word_index: currentWordIndex,
+      saved_at: Date.now(),
+    };
+    if (JSON.stringify(progress) !== JSON.stringify(lastSavedPosition)) {
+      localStorage.setItem(`progress:${manifest.slug}`, JSON.stringify(progress));
+      lastSavedPosition = progress;
+    }
+  }
+
+  function resumeProgress() {
+    const raw = localStorage.getItem(`progress:${manifest.slug}`);
+    const saved = raw ? JSON.parse(raw) : null;
+    if (saved && saved.chapter_index != null) {
+      loadChapter(saved.chapter_index).then(() => {
+        audio.currentTime = saved.audio_time || 0;
+      });
+    } else {
+      loadChapter(0);
     }
   }
 
@@ -822,6 +965,7 @@
     const text = selectedWords.join(" ").replace(/\s+([.,;:!?])/g, "$1");
 
     const chapter = manifest.chapters[currentChapterIndex];
+    const now = new Date().toISOString();
     const highlight = {
       id: crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36),
       book_slug: manifest.slug,
@@ -829,8 +973,11 @@
       chapter_title: chapter.title,
       word_start: start,
       word_end: end,
+      audio_time: audio.currentTime,
       text: text,
-      saved_at: new Date().toISOString(),
+      saved_at: now,
+      updated_at: now,
+      deleted_at: null,
     };
 
     savedHighlights.push(highlight);
@@ -874,9 +1021,12 @@
   }
 
   function deleteHighlight(id) {
-    savedHighlights = savedHighlights.filter((h) => h.id !== id);
+    const h = savedHighlights.find((h) => h.id === id);
+    if (h) {
+      h.deleted_at = Date.now();
+      h.updated_at = new Date().toISOString();
+    }
     persistHighlights();
-    console.log("[Highlights] Deleted id:", id, "| Remaining:", savedHighlights.length);
 
     // Remove amber spans from the current chapter's rendered text
     document.querySelectorAll(`[data-highlight-id="${id}"]`).forEach((span) => {
@@ -916,7 +1066,7 @@
     if (!manifest) return;
     const chapter = manifest.chapters[currentChapterIndex];
     const relevant = savedHighlights.filter(
-      (h) => h.book_slug === manifest.slug && h.chapter_index === chapter.index
+      (h) => h.book_slug === manifest.slug && h.chapter_index === chapter.index && !h.deleted_at
     );
     console.log("[Highlights] Applying", relevant.length, "highlight(s) to DOM for chapter", chapter.index, "| wordSpans.length:", wordSpans.length);
 
@@ -933,7 +1083,7 @@
     highlightsList.innerHTML = "";
 
     const bookHighlights = savedHighlights.filter(
-      (h) => h.book_slug === manifest?.slug
+      (h) => h.book_slug === manifest?.slug && !h.deleted_at
     );
 
     if (bookHighlights.length === 0) {
@@ -1015,7 +1165,7 @@
   async function exportHighlightsAsDocx() {
     if (!manifest) return;
 
-    const bookHighlights = savedHighlights.filter((h) => h.book_slug === manifest.slug);
+    const bookHighlights = savedHighlights.filter((h) => h.book_slug === manifest.slug && !h.deleted_at);
     if (bookHighlights.length === 0) {
       alert("No highlights to export yet.");
       return;

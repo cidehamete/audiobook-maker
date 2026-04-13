@@ -224,7 +224,13 @@ body {
   background: var(--color-surface-2);
 }
 
-/* Currently spoken word */
+/* Currently spoken sentence — soft amber wash (VoiceDream pattern) */
+.word.current-sentence {
+  background: rgba(196, 154, 58, 0.22);
+  border-radius: 3px;
+}
+
+/* Currently spoken word — teal accent on top of the sentence amber */
 .word.current-word {
   background: var(--color-accent-bg);
   color: var(--color-accent);
