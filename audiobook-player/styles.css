@@ -669,10 +669,17 @@ body {
   font-size: 0.75rem;
   padding: 0.2rem 0.5rem;
   border-radius: 5px;
+  min-height: 32px;
+  touch-action: manipulation;
 }
 .btn--ghost-sm:hover {
   color: #e05c5c;
   border-color: #e05c5c;
+}
+.btn--delete-confirm {
+  color: #e05c5c;
+  border-color: #e05c5c;
+  background: rgba(224, 92, 92, 0.1);
 }
 
 /* ---- Focus rings ---- */

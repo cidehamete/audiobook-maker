@@ -563,22 +563,18 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Word-level highlight selection (drag to select)
+  // Word-level highlight selection
   // ---------------------------------------------------------------------------
 
-  // Seek audio to the word's timestamp on a single tap/click
+  // Seek audio to a word's timestamp (single tap / single click)
   function onWordSeek(wordIdx) {
     if (timestampData && timestampData.words && timestampData.words[wordIdx]) {
       audio.currentTime = timestampData.words[wordIdx].start;
     }
   }
 
-  // Drag state
-  let dragAnchor = null;   // word index where the drag started
-  let isDragging = false;  // true once the finger/mouse has moved to a different word
-  let mouseDown = false;
-
   function getWordIdxFromPoint(x, y) {
+    // Problem C: always use clientX/Y (viewport-relative) with elementFromPoint
     const el = document.elementFromPoint(x, y);
     if (!el) return null;
     const word = el.classList.contains("word") ? el : el.closest(".word");
@@ -587,89 +583,168 @@
     return isNaN(idx) ? null : idx;
   }
 
-  function extendDragSelection(idx) {
-    const lo = Math.min(dragAnchor, idx);
-    const hi = Math.max(dragAnchor, idx);
-    highlightStart = lo;
-    highlightEnd = hi;
-    updateHighlightSelectionDOM();
+  // ---- Touch selection state ----
+  let isSelecting = false;      // long-press has activated selection mode
+  let selectionAnchor = null;   // word index that anchors the selection
+  let longPressTimer = null;
+  let longPressWordIdx = null;
+
+  // Problem B: rAF batching — store pending range, only commit to DOM once per frame
+  let rafScheduled = false;
+  let rafPendingStart = null;
+  let rafPendingEnd = null;
+
+  function scheduleSelectionRender(start, end) {
+    rafPendingStart = start;
+    rafPendingEnd = end;
+    if (!rafScheduled) {
+      rafScheduled = true;
+      requestAnimationFrame(() => {
+        rafScheduled = false;
+        highlightStart = rafPendingStart;
+        highlightEnd = rafPendingEnd;
+        updateHighlightSelectionDOM();
+      });
+    }
   }
 
-  // ---- Touch events (mobile) ----
+  function abortTouchSelection() {
+    if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+    isSelecting = false;
+    selectionAnchor = null;
+    longPressWordIdx = null;
+    rafScheduled = false;
+    clearHighlightSelection();
+  }
+
+  // Problem A + Problem E: both listeners { passive: false } so preventDefault works.
+  // Problem E: touchcancel cleans up cleanly.
+
   textArea.addEventListener("touchstart", (e) => {
-    const idx = getWordIdxFromPoint(e.touches[0].clientX, e.touches[0].clientY);
-    if (idx === null) return;
-    dragAnchor = idx;
-    isDragging = false;
-    // Show single-word selection to give immediate feedback
-    highlightStart = idx;
-    highlightEnd = idx;
-    updateHighlightSelectionDOM();
-  }, { passive: true });
+    const touch = e.touches[0];
+    const idx = getWordIdxFromPoint(touch.clientX, touch.clientY);
+
+    if (idx === null) {
+      // Tapped blank area while selecting — abort
+      if (isSelecting) abortTouchSelection();
+      return;
+    }
+
+    if (isSelecting) {
+      // Already in selection mode: block scroll, re-anchor from new touch
+      e.preventDefault();
+      selectionAnchor = idx;
+      scheduleSelectionRender(idx, idx);
+      return;
+    }
+
+    // Start 500ms long-press timer — if touchmove fires first the timer is cancelled
+    // so normal scrolling is unaffected
+    longPressWordIdx = idx;
+    longPressTimer = setTimeout(() => {
+      longPressTimer = null;
+      isSelecting = true;
+      selectionAnchor = longPressWordIdx;
+      scheduleSelectionRender(longPressWordIdx, longPressWordIdx);
+      // Haptic feedback — supported on Android, silently ignored on iOS Safari
+      if (navigator.vibrate) navigator.vibrate(50);
+    }, 500);
+  }, { passive: false });
 
   textArea.addEventListener("touchmove", (e) => {
-    if (dragAnchor === null) return;
-    const idx = getWordIdxFromPoint(e.touches[0].clientX, e.touches[0].clientY);
-    if (idx === null || idx === highlightEnd) return;
-    // Only prevent scroll once we've confirmed it's a cross-word drag
-    if (idx !== dragAnchor) {
-      isDragging = true;
-      e.preventDefault();
+    // Any movement before timer fires = the user is scrolling, not selecting
+    if (longPressTimer) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+      longPressWordIdx = null;
     }
-    extendDragSelection(idx);
+
+    if (!isSelecting) return; // not in selection mode — let scroll happen normally
+
+    e.preventDefault(); // Problem A: block scroll while actively selecting
+
+    const touch = e.touches[0];
+    const idx = getWordIdxFromPoint(touch.clientX, touch.clientY);
+    if (idx === null) return;
+
+    // Problem B: batch via rAF, not direct DOM write on every event
+    scheduleSelectionRender(
+      Math.min(selectionAnchor, idx),
+      Math.max(selectionAnchor, idx)
+    );
   }, { passive: false });
 
   textArea.addEventListener("touchend", () => {
-    if (dragAnchor === null) return;
-    if (isDragging && highlightStart !== highlightEnd) {
-      // Drag completed across multiple words — offer save
+    if (longPressTimer) {
+      // Timer never fired — was a tap, not a long-press → seek audio
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+      const idx = longPressWordIdx;
+      longPressWordIdx = null;
+      if (idx !== null) onWordSeek(idx);
+      return;
+    }
+
+    if (!isSelecting) return;
+
+    // Long-press drag completed — offer save if range selected
+    if (highlightStart !== null && highlightEnd !== null) {
       pendingHighlight = { start: highlightStart, end: highlightEnd };
       saveHighlightBar.hidden = false;
-    } else {
-      // Single tap — seek audio, clear visual selection
-      onWordSeek(dragAnchor);
-      clearHighlightSelection();
     }
-    dragAnchor = null;
-    isDragging = false;
+
+    isSelecting = false;
+    selectionAnchor = null;
+    longPressWordIdx = null;
+  });
+
+  // Problem E: touchcancel (phone call, too many touch points, etc.) — abort cleanly
+  textArea.addEventListener("touchcancel", () => {
+    abortTouchSelection();
   });
 
   // ---- Mouse events (desktop) ----
+  let mouseDown = false;
+  let mouseDragAnchor = null;
+  let isMouseDragging = false;
+
   textArea.addEventListener("mousedown", (e) => {
     const idx = getWordIdxFromPoint(e.clientX, e.clientY);
     if (idx === null) return;
     mouseDown = true;
-    dragAnchor = idx;
-    isDragging = false;
+    mouseDragAnchor = idx;
+    isMouseDragging = false;
     highlightStart = idx;
     highlightEnd = idx;
     updateHighlightSelectionDOM();
-    e.preventDefault(); // prevent native text selection
+    e.preventDefault(); // prevent native browser text selection
   });
 
   document.addEventListener("mousemove", (e) => {
-    if (!mouseDown || dragAnchor === null) return;
+    if (!mouseDown || mouseDragAnchor === null) return;
     const idx = getWordIdxFromPoint(e.clientX, e.clientY);
     if (idx === null || idx === highlightEnd) return;
-    if (idx !== dragAnchor) isDragging = true;
-    extendDragSelection(idx);
+    if (idx !== mouseDragAnchor) isMouseDragging = true;
+    highlightStart = Math.min(mouseDragAnchor, idx);
+    highlightEnd = Math.max(mouseDragAnchor, idx);
+    updateHighlightSelectionDOM();
   });
 
-  document.addEventListener("mouseup", (e) => {
+  document.addEventListener("mouseup", () => {
     if (!mouseDown) return;
     mouseDown = false;
-    if (isDragging && highlightStart !== highlightEnd) {
+    if (isMouseDragging && highlightStart !== highlightEnd) {
       pendingHighlight = { start: highlightStart, end: highlightEnd };
       saveHighlightBar.hidden = false;
     } else {
-      onWordSeek(dragAnchor);
+      onWordSeek(mouseDragAnchor);
       clearHighlightSelection();
     }
-    dragAnchor = null;
-    isDragging = false;
+    mouseDragAnchor = null;
+    isMouseDragging = false;
   });
 
-  // Tap/click on non-word area cancels pending selection
+  // Click on non-word area cancels any pending selection
   document.addEventListener("click", (e) => {
     if (
       e.target.closest(".word") ||
@@ -739,8 +814,9 @@
   function deleteHighlight(id) {
     savedHighlights = savedHighlights.filter((h) => h.id !== id);
     persistHighlights();
+    console.log("[Highlights] Deleted id:", id, "| Remaining:", savedHighlights.length);
 
-    // Remove DOM class for any visible spans
+    // Remove amber spans from the current chapter's rendered text
     document.querySelectorAll(`[data-highlight-id="${id}"]`).forEach((span) => {
       span.classList.remove("saved-highlight");
       delete span.dataset.highlightId;
@@ -800,27 +876,63 @@
 
     if (bookHighlights.length === 0) {
       highlightsList.innerHTML =
-        '<p class="no-highlights">No highlights saved yet. Tap any word while reading to start a selection.</p>';
+        '<p class="no-highlights">No highlights yet. Long-press any word while reading to start a selection.</p>';
       return;
     }
 
     bookHighlights.forEach((h) => {
       const item = document.createElement("div");
       item.className = "highlight-item";
-      item.innerHTML = `
-        <div class="highlight-item__chapter">${escHtml(h.chapter_title)}</div>
-        <blockquote class="highlight-item__text">${escHtml(h.text)}</blockquote>
-        <div class="highlight-item__footer">
-          <span class="highlight-item__date">${formatDate(h.saved_at)}</span>
-          <button class="btn btn--ghost-sm" data-id="${escHtml(h.id)}" aria-label="Delete highlight">Delete</button>
-        </div>
-      `;
 
-      item.querySelector("blockquote").addEventListener("click", () => jumpToHighlight(h));
-      item.querySelector("button").addEventListener("click", (e) => {
-        deleteHighlight(e.currentTarget.dataset.id);
+      const chapterEl = document.createElement("div");
+      chapterEl.className = "highlight-item__chapter";
+      chapterEl.textContent = h.chapter_title;
+
+      const textEl = document.createElement("blockquote");
+      textEl.className = "highlight-item__text";
+      textEl.textContent = h.text;
+      textEl.addEventListener("click", () => jumpToHighlight(h));
+
+      const footer = document.createElement("div");
+      footer.className = "highlight-item__footer";
+
+      const dateEl = document.createElement("span");
+      dateEl.className = "highlight-item__date";
+      dateEl.textContent = formatDate(h.saved_at);
+
+      // Delete button with two-tap confirmation
+      const deleteBtn = document.createElement("button");
+      deleteBtn.className = "btn btn--ghost-sm";
+      deleteBtn.setAttribute("aria-label", "Delete highlight");
+      deleteBtn.textContent = "✕";
+
+      let confirmTimer = null;
+      deleteBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (confirmTimer) {
+          // Second tap within 2s — confirm delete
+          clearTimeout(confirmTimer);
+          confirmTimer = null;
+          deleteHighlight(h.id);
+        } else {
+          // First tap — show confirmation state
+          deleteBtn.textContent = "Delete?";
+          deleteBtn.classList.add("btn--delete-confirm");
+          confirmTimer = setTimeout(() => {
+            confirmTimer = null;
+            if (deleteBtn.isConnected) {
+              deleteBtn.textContent = "✕";
+              deleteBtn.classList.remove("btn--delete-confirm");
+            }
+          }, 2000);
+        }
       });
 
+      footer.appendChild(dateEl);
+      footer.appendChild(deleteBtn);
+      item.appendChild(chapterEl);
+      item.appendChild(textEl);
+      item.appendChild(footer);
       highlightsList.appendChild(item);
     });
   }
