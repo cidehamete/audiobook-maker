@@ -37,19 +37,11 @@ def _get_device() -> str:
 
 
 def _apply_mps_optimizations(pipeline) -> object:
-    """Apply torch.compile() for MPS devices (M-series chips).
-
-    On M4, this JIT-compiles the model graph for Metal, giving ~15-30% speedup
-    after a one-time warmup cost on the first chunk. Falls back gracefully if
-    compile is unsupported.
-    """
-    try:
-        if hasattr(torch, "compile"):
-            compiled = torch.compile(pipeline.model, backend="aot_eager")
-            pipeline.model = compiled
-            logger.info("torch.compile() applied — first chunk will be slower (warmup)")
-    except Exception as e:
-        logger.info(f"torch.compile() skipped: {e}")
+    """Log that MPS (Metal) is active. Kokoro already benefits from the MPS
+    backend automatically — replacing pipeline.model with a torch.compile()
+    wrapper causes KModel.__len__ to be called internally, which raises a
+    TypeError and silently breaks every TTS chunk."""
+    logger.info("MPS (Metal) backend active — Kokoro will use GPU acceleration automatically.")
     return pipeline
 
 
@@ -290,10 +282,9 @@ def generate_audiobook(
 
     pipeline = KPipeline(lang_code=voice.lang_code, device=device)
 
-    # Apply torch.compile() on MPS for M-series GPU acceleration
+    # Log MPS status (Kokoro uses Metal automatically — no model patching needed)
     if device == "mps":
         pipeline = _apply_mps_optimizations(pipeline)
-        log("MPS optimizations applied (torch.compile). First chapter warmup may be slower.")
 
     sample_rate = 24000
 
