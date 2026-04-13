@@ -1,6 +1,6 @@
 fastapi
 uvicorn[standard]
-kokoro>=0.7.0
+kokoro>=0.9.4
 soundfile
 torch
 pydub
@@ -14,3 +14,5 @@ beautifulsoup4
 lxml
 numpy
 nltk
+# Optional: install to enable cloud GPU generation via Modal
+# modal

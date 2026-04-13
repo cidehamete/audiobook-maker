@@ -28,6 +28,10 @@ load_dotenv()
 # Logging
 # ---------------------------------------------------------------------------
 
+# Set USE_MODAL=true in .env to route generation through Modal cloud GPU.
+# Leave as false (default) to generate locally.
+USE_MODAL = os.environ.get("USE_MODAL", "false").lower() == "true"
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s  %(levelname)-8s  %(name)s  %(message)s",
@@ -102,8 +106,68 @@ def _ensure_voice_samples() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Background job runner
+# Background job runners
 # ---------------------------------------------------------------------------
+
+def _run_generation_job_modal(
+    job_id: str,
+    chapters,
+    voice,
+    slug: str,
+    title: str,
+) -> None:
+    """Run generation on a Modal cloud T4 GPU, streaming logs back live."""
+    job = jobs[job_id]
+
+    def log(msg: str) -> None:
+        logger.info(msg)
+        try:
+            job["log_queue"].put_nowait(msg)
+        except Exception:
+            pass
+        job["log_lines"].append(msg)
+
+    try:
+        from modal_generator import generate_remote
+    except ImportError:
+        job["status"] = "error"
+        job["error"] = "modal package not installed. Run: pip install modal"
+        log("ERROR: modal package not installed. Run: pip install modal")
+        return
+
+    try:
+        chapters_data = [
+            {"index": c.index, "title": c.title, "text": c.text} for c in chapters
+        ]
+
+        log("Sending to Modal cloud GPU (T4)...")
+        log(f"Book: {title!r}  |  Slug: {slug}  |  Voice: {voice.name}  |  Mode: cloud")
+
+        for line in generate_remote.remote_gen(
+            chapters_data=chapters_data,
+            voice_kokoro=voice.kokoro_voice,
+            voice_lang_code=voice.lang_code,
+            voice_name=voice.name,
+            slug=slug,
+            title=title,
+            cloudflare_pages_domain=CLOUDFLARE_PAGES_DOMAIN,
+        ):
+            if line.startswith("DONE:"):
+                player_url = line[5:]
+                job["status"] = "done"
+                job["player_url"] = player_url
+                log(f"Done! Player URL: {player_url}")
+            elif line.startswith("ERROR:"):
+                raise RuntimeError(line[6:])
+            else:
+                log(line)
+
+    except Exception as e:
+        logger.exception(f"Modal job {job_id} failed: {e}")
+        job["status"] = "error"
+        job["error"] = str(e)
+        log(f"ERROR: {e}")
+
 
 def _run_generation_job(job_id: str, file_bytes: bytes, filename: str, voice_id: str) -> None:
     """Run the full generation + upload pipeline in a background thread."""
@@ -152,6 +216,12 @@ def _run_generation_job(job_id: str, file_bytes: bytes, filename: str, voice_id:
             raise ValueError("No chapters could be extracted from the document.")
 
         log(f"Extracted {len(chapters)} chapter(s).")
+
+        if USE_MODAL:
+            # Hand off to Modal cloud GPU — runs generation + upload remotely.
+            # _run_generation_job_modal updates job status itself.
+            _run_generation_job_modal(job_id, chapters, voice, slug, title)
+            return
 
         r2_public_url = get_r2_public_url()
         manifest_path = generate_audiobook(
@@ -291,6 +361,11 @@ async def on_startup():
         )
     else:
         logger.info("ffmpeg found.")
+
+    if USE_MODAL:
+        logger.info("Generation mode: CLOUD (Modal T4 GPU)")
+    else:
+        logger.info("Generation mode: LOCAL")
 
     # Generate missing voice samples in background thread
     executor.submit(_ensure_voice_samples)
