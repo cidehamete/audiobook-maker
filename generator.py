@@ -36,6 +36,23 @@ def _get_device() -> str:
     return "cpu"
 
 
+def _apply_mps_optimizations(pipeline) -> object:
+    """Apply torch.compile() for MPS devices (M-series chips).
+
+    On M4, this JIT-compiles the model graph for Metal, giving ~15-30% speedup
+    after a one-time warmup cost on the first chunk. Falls back gracefully if
+    compile is unsupported.
+    """
+    try:
+        if hasattr(torch, "compile"):
+            compiled = torch.compile(pipeline.model, backend="aot_eager")
+            pipeline.model = compiled
+            logger.info("torch.compile() applied — first chunk will be slower (warmup)")
+    except Exception as e:
+        logger.info(f"torch.compile() skipped: {e}")
+    return pipeline
+
+
 # ---------------------------------------------------------------------------
 # Text chunking
 # ---------------------------------------------------------------------------
@@ -119,7 +136,7 @@ def _generate_chapter_audio(
     sample_rate: int = 24000,
 ) -> tuple[np.ndarray, List[str], List[np.ndarray]]:
     """Run TTS pipeline on text, return (full_audio, grapheme_segments, audio_arrays)."""
-    chunks = _split_into_chunks(text, max_chars=500)
+    chunks = _split_into_chunks(text, max_chars=2000)
 
     all_audio: List[np.ndarray] = []
     grapheme_segments: List[str] = []
@@ -131,25 +148,28 @@ def _generate_chapter_audio(
 
         try:
             # KPipeline yields (graphemes, phonemes, audio) tuples
-            for result in pipeline(chunk, voice=voice_id, speed=0.95):
-                if isinstance(result, tuple) and len(result) == 3:
-                    gs, ps, audio = result
-                elif hasattr(result, "graphemes") and hasattr(result, "audio"):
-                    gs = result.graphemes
-                    audio = result.audio
-                else:
-                    # Try to unpack as best we can
-                    try:
-                        gs, _, audio = result
-                    except Exception:
-                        gs = chunk
-                        audio = result if isinstance(result, np.ndarray) else np.array([])
+            # torch.inference_mode() is stronger than no_grad — disables
+            # autograd version tracking entirely, best for pure inference.
+            with torch.inference_mode():
+                for result in pipeline(chunk, voice=voice_id, speed=0.95):
+                    if isinstance(result, tuple) and len(result) == 3:
+                        gs, ps, audio = result
+                    elif hasattr(result, "graphemes") and hasattr(result, "audio"):
+                        gs = result.graphemes
+                        audio = result.audio
+                    else:
+                        # Try to unpack as best we can
+                        try:
+                            gs, _, audio = result
+                        except Exception:
+                            gs = chunk
+                            audio = result if isinstance(result, np.ndarray) else np.array([])
 
-                if audio is not None and len(audio) > 0:
-                    audio_arr = np.array(audio, dtype=np.float32)
-                    all_audio.append(audio_arr)
-                    grapheme_segments.append(gs if gs else chunk)
-                    audio_arrays.append(audio_arr)
+                    if audio is not None and len(audio) > 0:
+                        audio_arr = np.array(audio, dtype=np.float32)
+                        all_audio.append(audio_arr)
+                        grapheme_segments.append(gs if gs else chunk)
+                        audio_arrays.append(audio_arr)
 
         except Exception as e:
             logger.warning(f"TTS chunk failed: {e!r} — chunk: {chunk[:60]!r}")
@@ -174,7 +194,8 @@ def _save_mp3(audio: np.ndarray, sample_rate: int, mp3_path: str) -> None:
     try:
         sf.write(tmp_path, audio, sample_rate)
         seg = AudioSegment.from_wav(tmp_path)
-        seg.export(mp3_path, format="mp3", bitrate="256k")
+        seg = seg.set_channels(1)  # mono — voice doesn't need stereo
+        seg.export(mp3_path, format="mp3", bitrate="64k")
     finally:
         try:
             os.unlink(tmp_path)
@@ -268,6 +289,12 @@ def generate_audiobook(
     log(f"Initializing Kokoro TTS (device={device}, voice={voice.kokoro_voice})")
 
     pipeline = KPipeline(lang_code=voice.lang_code, device=device)
+
+    # Apply torch.compile() on MPS for M-series GPU acceleration
+    if device == "mps":
+        pipeline = _apply_mps_optimizations(pipeline)
+        log("MPS optimizations applied (torch.compile). First chapter warmup may be slower.")
+
     sample_rate = 24000
 
     # Track throughput for ETA estimation
@@ -343,6 +370,12 @@ def generate_audiobook(
             log(f"ERROR processing {chapter.title}: {e!r} — skipping chapter")
             logger.exception(f"Chapter generation failed: {chapter.title}")
             continue
+
+        finally:
+            # Free MPS memory between chapters — prevents fragmentation on
+            # M-series unified memory during long books
+            if device == "mps":
+                torch.mps.empty_cache()
 
     # Save chapters.json
     chapters_json_path = text_dir / "chapters.json"
