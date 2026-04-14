@@ -228,10 +228,18 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Immediate visual feedback when a long-press or double-tap is starting */
+/* Immediate visual feedback when a long-press is building.
+   The ripple animation plays over 250ms — matching LONG_PRESS_MS —
+   so it completes right as selection mode activates. */
 .word--pressing {
   background: rgba(245, 166, 35, 0.45) !important;
   border-radius: 3px;
+  animation: long-press-ripple 250ms ease-out forwards;
+}
+
+@keyframes long-press-ripple {
+  0%   { box-shadow: 0 0 0 0   rgba(245, 166, 35, 0.7); }
+  100% { box-shadow: 0 0 0 8px rgba(245, 166, 35, 0);   }
 }
 
 .word:hover {

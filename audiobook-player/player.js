@@ -1037,8 +1037,10 @@
   let selectionAnchor = null;
   let selectionDragged = false;  // true if finger moved during current selection touch
   let longPressTimer = null;
-  let longPressStart = null;    // { x, y } to detect actual movement vs finger jitter
+  let longPressStart = null;      // { x, y } to detect actual movement vs finger jitter
+  let longPressStartTime = null;  // Date.now() at touchstart — lets touchcancel recover
   let longPressWordIdx = null;
+  const LONG_PRESS_MS = 250;      // shorter = fires before iOS touchcancel (~300-400ms)
   // Double-tap detection
   let lastTapTime = 0;
   let lastTapIdx  = null;
@@ -1118,13 +1120,14 @@
     // enterSelectionMode / touchend will remove this class.
     wordSpans[idx]?.classList.add("word--pressing");
 
-    // Start 400ms long-press timer.
-    longPressWordIdx = idx;
-    longPressStart   = { x: touch.clientX, y: touch.clientY };
-    longPressTimer   = setTimeout(() => {
+    // Start 250ms long-press timer — fires before iOS touchcancel (~300-400ms).
+    longPressWordIdx   = idx;
+    longPressStart     = { x: touch.clientX, y: touch.clientY };
+    longPressStartTime = Date.now();
+    longPressTimer     = setTimeout(() => {
       longPressTimer = null;
       enterSelectionMode(longPressWordIdx);
-    }, 400);
+    }, LONG_PRESS_MS);
   // passive:false is critical on iOS Safari — lets us call preventDefault and
   // stops the browser from hijacking the touch for its own text-selection UI.
   }, { passive: false });
@@ -1136,7 +1139,7 @@
       const touch = e.touches[0];
       const dx = Math.abs(touch.clientX - longPressStart.x);
       const dy = Math.abs(touch.clientY - longPressStart.y);
-      if (dx > 15 || dy > 15) {
+      if (dx > 20 || dy > 20) {
         clearTimeout(longPressTimer);
         longPressTimer   = null;
         longPressWordIdx = null;
@@ -1163,10 +1166,11 @@
     if (longPressTimer) {
       // Tap completed before long-press fired — remove press indicator
       clearTimeout(longPressTimer);
-      longPressTimer   = null;
+      longPressTimer     = null;
       const idx = longPressWordIdx;
-      longPressWordIdx = null;
-      longPressStart   = null;
+      longPressWordIdx   = null;
+      longPressStart     = null;
+      longPressStartTime = null;
       if (idx !== null) wordSpans[idx]?.classList.remove("word--pressing");
 
       if (!isSelecting && idx !== null) {
@@ -1217,10 +1221,25 @@
   });
 
   textArea.addEventListener("touchcancel", () => {
+    // iOS fires touchcancel in scrollable containers when it considers taking
+    // over a gesture. If the user has already held long enough for a long-press,
+    // honour it instead of silently aborting — this is the main cause of
+    // "long press doesn't work" on iPhone.
+    const held = longPressStartTime ? Date.now() - longPressStartTime : 0;
+    if (held >= LONG_PRESS_MS && longPressWordIdx !== null) {
+      if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+      const savedIdx = longPressWordIdx;
+      longPressStart     = null;
+      longPressWordIdx   = null;
+      longPressStartTime = null;
+      enterSelectionMode(savedIdx);
+      return;
+    }
     if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
     if (longPressWordIdx !== null) wordSpans[longPressWordIdx]?.classList.remove("word--pressing");
-    longPressStart   = null;
-    longPressWordIdx = null;
+    longPressStart     = null;
+    longPressWordIdx   = null;
+    longPressStartTime = null;
   });
 
   // ---- Mouse events (desktop) ----
