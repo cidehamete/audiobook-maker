@@ -221,6 +221,9 @@
     // Apply saved highlights for this chapter
     applySavedHighlightsToDOM();
 
+    // Build word position cache after the browser has laid out the new text
+    requestAnimationFrame(() => buildWordPositionCache());
+
     // Load audio
     audio.src = chapter.audio_url;
     audio.load();
@@ -466,7 +469,44 @@
 
   // Cache the text area height — it only changes on window resize, not per word.
   let textAreaH = 0;
-  new ResizeObserver(() => { textAreaH = textArea.clientHeight; }).observe(textArea);
+
+  // ---- Word position cache ---------------------------------------------------
+  // Rebuilt once per chapter (and on resize). Stores scroll-adjusted center
+  // coords relative to the textArea top-left corner, so they stay valid as the
+  // user scrolls. Using Float32Arrays for fast iteration during handle drag.
+  let wordCX = null;          // Float32Array  — cx per word
+  let wordCY = null;          // Float32Array  — cy per word (scroll-adjusted)
+  let wordLeft  = null;       // Float32Array  — left edge (for positionHandles)
+  let wordRight = null;       // Float32Array  — right edge
+  let wordBottom = null;      // Float32Array  — bottom edge
+  let cacheTALeft = 0;        // textArea viewport left (stable between scrolls)
+  let cacheTATop  = 0;        // textArea viewport top
+
+  function buildWordPositionCache() {
+    const n = wordSpans.length;
+    wordCX = new Float32Array(n);
+    wordCY = new Float32Array(n);
+    wordLeft   = new Float32Array(n);
+    wordRight  = new Float32Array(n);
+    wordBottom = new Float32Array(n);
+    const ta = textArea.getBoundingClientRect();
+    cacheTALeft = ta.left;
+    cacheTATop  = ta.top;
+    const st = textArea.scrollTop;
+    for (let i = 0; i < n; i++) {
+      const r = wordSpans[i].getBoundingClientRect();
+      wordCX[i]     = (r.left + r.right)  / 2 - ta.left;
+      wordCY[i]     = (r.top  + r.bottom) / 2 - ta.top + st;
+      wordLeft[i]   = r.left   - ta.left;
+      wordRight[i]  = r.right  - ta.left;
+      wordBottom[i] = r.bottom - ta.top  + st;
+    }
+  }
+
+  new ResizeObserver(() => {
+    textAreaH = textArea.clientHeight;
+    if (wordSpans.length > 0) buildWordPositionCache();
+  }).observe(textArea);
 
   function scrollWordIntoView(el) {
     const h = textAreaH || textArea.clientHeight;
@@ -715,8 +755,8 @@
   // fastOnly=true skips the nearest-neighbour fallback (which calls
   // getBoundingClientRect on every span — O(N) forced layout).
   // Use fastOnly during continuous drags; leave it false for tap hit-testing.
-  function getWordIdxFromPoint(x, y, fastOnly = false, nearHint = -1) {
-    // Direct hit — cheapest path
+  function getWordIdxFromPoint(x, y, fastOnly = false) {
+    // Direct hit — cheapest path, used for taps
     const el = document.elementFromPoint(x, y);
     if (el) {
       const word = el.classList.contains("word") ? el : el.closest(".word");
@@ -728,19 +768,13 @@
 
     if (fastOnly) return null;
 
-    // Nearest-neighbour fallback: search within SEARCH_RADIUS of the point.
-    // If nearHint >= 0, only scan ±WINDOW words around that index — O(1) cost
-    // during handle drag. Without a hint, scan all spans — used only for taps.
-    const SEARCH_RADIUS = 28; // px — roughly one line-height
-    const WINDOW = 40;        // words either side of the current handle position
+    // Nearest-neighbour fallback for taps that land in whitespace.
+    // Scans all spans — only called on tap, never on continuous drag.
+    const SEARCH_RADIUS = 28;
     let best = null;
     let bestDist = SEARCH_RADIUS * SEARCH_RADIUS;
 
-    const lo = nearHint >= 0 ? Math.max(0, nearHint - WINDOW) : 0;
-    const hi = nearHint >= 0 ? Math.min(wordSpans.length - 1, nearHint + WINDOW) : wordSpans.length - 1;
-
-    for (let i = lo; i <= hi; i++) {
-      const span = wordSpans[i];
+    for (const span of wordSpans) {
       const r = span.getBoundingClientRect();
       const cx = (r.left + r.right) / 2;
       const cy = (r.top + r.bottom) / 2;
@@ -753,6 +787,32 @@
       if (!isNaN(idx)) return idx;
     }
     return null;
+  }
+
+  /**
+   * Cache-based word lookup used exclusively during handle drag.
+   * Zero DOM calls — pure arithmetic on Float32Arrays.
+   * Scans ±WINDOW words around nearHint to stay O(1).
+   */
+  function getWordIdxForDrag(clientX, clientY, nearHint) {
+    if (!wordCX) return null;
+    const WINDOW = 50;
+    // Convert viewport coords to scroll-adjusted container space
+    const x = clientX - cacheTALeft;
+    const y = clientY - cacheTATop + textArea.scrollTop;
+
+    const lo = nearHint >= 0 ? Math.max(0, nearHint - WINDOW) : 0;
+    const hi = nearHint >= 0 ? Math.min(wordCX.length - 1, nearHint + WINDOW) : wordCX.length - 1;
+
+    let best = -1;
+    let bestDist = Infinity;
+    for (let i = lo; i <= hi; i++) {
+      const dx = wordCX[i] - x;
+      const dy = wordCY[i] - y;
+      const d = dx * dx + dy * dy;
+      if (d < bestDist) { bestDist = d; best = i; }
+    }
+    return best >= 0 ? best : null;
   }
 
   // ---------------------------------------------------------------------------
@@ -806,16 +866,26 @@
       const touchId = touch.identifier;
       onHandleDragStart(type);
 
+      let pendingDragX = 0, pendingDragY = 0, dragRafId = null;
       function onMove(ev) {
         const t = Array.from(ev.changedTouches).find(t => t.identifier === touchId);
         if (!t) return;
         ev.preventDefault();
-        onHandleDrag(type, t.clientX, t.clientY);
+        // Store latest coords; process at most once per animation frame
+        pendingDragX = t.clientX;
+        pendingDragY = t.clientY;
+        if (!dragRafId) {
+          dragRafId = requestAnimationFrame(() => {
+            dragRafId = null;
+            onHandleDrag(type, pendingDragX, pendingDragY);
+          });
+        }
       }
       function onEnd() {
         document.removeEventListener("touchmove", onMove);
         document.removeEventListener("touchend", onEnd);
         document.removeEventListener("touchcancel", onEnd);
+        if (dragRafId) { cancelAnimationFrame(dragRafId); dragRafId = null; }
         onHandleDragEnd();
       }
       document.addEventListener("touchmove", onMove, { passive: false });
@@ -861,11 +931,10 @@
 
   function onHandleDrag(type, clientX, clientY) {
     // Offset upward so the finger doesn't cover the text being targeted.
-    // Pass the current handle word index as nearHint so we only scan ±40 words —
-    // cheap enough for every touchmove, and handles whitespace gaps between words.
+    // getWordIdxForDrag uses pre-cached positions — zero DOM calls.
     const probeY = clientY - 44;
     const hint = type === "start" ? (highlightStart ?? -1) : (highlightEnd ?? -1);
-    const idx = getWordIdxFromPoint(clientX, probeY, false, hint);
+    const idx = getWordIdxForDrag(clientX, probeY, hint);
     if (idx === null) return;
 
     if (type === "start") {
@@ -921,25 +990,46 @@
       return;
     }
 
-    const firstSpan = wordSpans[highlightStart];
-    const lastSpan  = wordSpans[highlightEnd];
-    if (!firstSpan || !lastSpan) return;
-
-    const fr = firstSpan.getBoundingClientRect();
-    const lr = lastSpan.getBoundingClientRect();
     const STEM = 18;
     const SIZE = 36;
 
-    // getBoundingClientRect() is viewport-relative. #handle-layer is
-    // position:fixed (also viewport-relative), so its absolute children
-    // use the same coordinate space — do NOT add window.scrollX/Y.
-    startHandle.el.style.left = fr.left + "px";
-    startHandle.el.style.top  = (fr.bottom - STEM) + "px";
-    startHandle.el.hidden = false;
+    if (wordLeft && wordRight && wordBottom) {
+      // Use pre-cached positions — convert from container-relative back to
+      // viewport-relative by subtracting the scroll offset that was added at
+      // cache-build time and adding back the current scroll offset.
+      const scrollDelta = textArea.scrollTop -
+        (wordCY[highlightStart] - (wordBottom[highlightStart] - (wordBottom[highlightStart] - wordCY[highlightStart])));
+      // Simpler: cache stores coords as (viewport - taOrigin + scrollAtBuildTime).
+      // Viewport = cached + taOrigin - scrollAtBuild + scrollNow
+      // We don't store scrollAtBuild, but we can recompute viewport coords directly:
+      // viewportLeft = cached_left + cacheTALeft  (X is not scroll-affected)
+      // viewportBottom = cached_bottom + cacheTATop - textArea.scrollTop
+      const fLeft   = wordLeft[highlightStart]   + cacheTALeft;
+      const fBottom = wordBottom[highlightStart]  + cacheTATop  - textArea.scrollTop;
+      const lRight  = wordRight[highlightEnd]     + cacheTALeft;
+      const lBottom = wordBottom[highlightEnd]    + cacheTATop  - textArea.scrollTop;
 
-    endHandle.el.style.left = (lr.right - SIZE) + "px";
-    endHandle.el.style.top  = (lr.bottom - STEM) + "px";
-    endHandle.el.hidden = false;
+      startHandle.el.style.left = fLeft + "px";
+      startHandle.el.style.top  = (fBottom - STEM) + "px";
+      startHandle.el.hidden = false;
+
+      endHandle.el.style.left = (lRight - SIZE) + "px";
+      endHandle.el.style.top  = (lBottom - STEM) + "px";
+      endHandle.el.hidden = false;
+    } else {
+      // Fallback to live rects if cache not yet built
+      const firstSpan = wordSpans[highlightStart];
+      const lastSpan  = wordSpans[highlightEnd];
+      if (!firstSpan || !lastSpan) return;
+      const fr = firstSpan.getBoundingClientRect();
+      const lr = lastSpan.getBoundingClientRect();
+      startHandle.el.style.left = fr.left + "px";
+      startHandle.el.style.top  = (fr.bottom - STEM) + "px";
+      startHandle.el.hidden = false;
+      endHandle.el.style.left = (lr.right - SIZE) + "px";
+      endHandle.el.style.top  = (lr.bottom - STEM) + "px";
+      endHandle.el.hidden = false;
+    }
   }
 
   // ---- Core selection state ----
