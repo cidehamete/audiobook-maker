@@ -955,6 +955,10 @@
   let longPressTimer = null;
   let longPressStart = null;    // { x, y } to detect actual movement vs finger jitter
   let longPressWordIdx = null;
+  // Double-tap detection
+  let lastTapTime = 0;
+  let lastTapIdx  = null;
+  const DOUBLE_TAP_MS = 350;
 
   // rAF batching
   let rafScheduled = false;
@@ -977,9 +981,13 @@
   }
 
   function enterSelectionMode(anchorIdx) {
+    // Clear press indicator on the anchor word
+    wordSpans[anchorIdx]?.classList.remove("word--pressing");
     isSelecting = true;
     selectionAnchor = anchorIdx;
     selectionDragged = false;
+    lastTapTime = 0;   // prevent a third tap being mistaken for another double-tap
+    lastTapIdx  = null;
     highlightStart = anchorIdx;
     highlightEnd   = anchorIdx;
     updateHighlightSelectionDOM();
@@ -991,6 +999,7 @@
 
   function abortTouchSelection() {
     if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+    if (longPressWordIdx !== null) wordSpans[longPressWordIdx]?.classList.remove("word--pressing");
     isSelecting      = false;
     selectionAnchor  = null;
     selectionDragged = false;
@@ -1021,18 +1030,19 @@
       return;
     }
 
-    // Start 450ms long-press. 450ms gives a clear tactile distinction between
-    // a tap and a hold, while still well under iOS Safari's ~500ms threshold.
-    // With passive:false below iOS waits for our handler, preventing hijacking.
+    // Show immediate visual feedback so the user knows the press registered.
+    // enterSelectionMode / touchend will remove this class.
+    wordSpans[idx]?.classList.add("word--pressing");
+
+    // Start 400ms long-press timer.
     longPressWordIdx = idx;
     longPressStart   = { x: touch.clientX, y: touch.clientY };
     longPressTimer   = setTimeout(() => {
       longPressTimer = null;
       enterSelectionMode(longPressWordIdx);
-    }, 450);
-  // passive: false is critical on iOS Safari. With passive: true the browser
-  // is free to handle the touch immediately (showing its own callout/selection
-  // UI) and fires touchcancel, killing our timer before it can fire.
+    }, 400);
+  // passive:false is critical on iOS Safari — lets us call preventDefault and
+  // stops the browser from hijacking the touch for its own text-selection UI.
   }, { passive: false });
 
   textArea.addEventListener("touchmove", (e) => {
@@ -1067,13 +1077,28 @@
 
   textArea.addEventListener("touchend", (e) => {
     if (longPressTimer) {
-      // Short tap while NOT in selection mode — seek audio to that word
+      // Tap completed before long-press fired — remove press indicator
       clearTimeout(longPressTimer);
       longPressTimer   = null;
       const idx = longPressWordIdx;
       longPressWordIdx = null;
       longPressStart   = null;
-      if (idx !== null) onWordSeek(idx);
+      if (idx !== null) wordSpans[idx]?.classList.remove("word--pressing");
+
+      if (!isSelecting && idx !== null) {
+        const now = Date.now();
+        if ((now - lastTapTime) < DOUBLE_TAP_MS && lastTapIdx !== null) {
+          // Double-tap → enter selection mode immediately, no hold required
+          lastTapTime = 0;
+          lastTapIdx  = null;
+          enterSelectionMode(idx);
+        } else {
+          // Single tap → seek audio
+          lastTapTime = now;
+          lastTapIdx  = idx;
+          onWordSeek(idx);
+        }
+      }
       return;
     }
 
@@ -1108,15 +1133,8 @@
   });
 
   textArea.addEventListener("touchcancel", () => {
-    // iOS Safari fires touchcancel during system interruptions (phone call,
-    // notification, etc.). We clear the pending long-press state so we don't
-    // accidentally enter selection mode after the interrupt, but we do NOT
-    // clear an already-established selection — handles stay visible.
-    // Crucially, we do NOT cancel longPressTimer here: with -webkit-user-select
-    // and -webkit-touch-callout suppressed, iOS should no longer fire
-    // touchcancel just because the user held their finger down, so if we do
-    // get a touchcancel it's a genuine interrupt and we should clean up gently.
     if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+    if (longPressWordIdx !== null) wordSpans[longPressWordIdx]?.classList.remove("word--pressing");
     longPressStart   = null;
     longPressWordIdx = null;
   });

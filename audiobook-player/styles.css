@@ -227,6 +227,12 @@ body {
   touch-action: manipulation;
 }
 
+/* Immediate visual feedback when a long-press or double-tap is starting */
+.word--pressing {
+  background: rgba(245, 166, 35, 0.45) !important;
+  border-radius: 3px;
+}
+
 .word:hover {
   background: var(--color-surface-2);
 }
