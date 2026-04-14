@@ -723,42 +723,217 @@
     }
   }
 
+  /**
+   * Find the word span index at a viewport point, with a nearest-neighbour
+   * fallback so tapping between words still works on dense mobile text.
+   */
   function getWordIdxFromPoint(x, y) {
-    // Problem C: always use clientX/Y (viewport-relative) with elementFromPoint
+    // Direct hit
     const el = document.elementFromPoint(x, y);
-    if (!el) return null;
-    const word = el.classList.contains("word") ? el : el.closest(".word");
-    if (!word) return null;
-    const idx = parseInt(word.dataset.wordIndex);
-    return isNaN(idx) ? null : idx;
+    if (el) {
+      const word = el.classList.contains("word") ? el : el.closest(".word");
+      if (word) {
+        const idx = parseInt(word.dataset.wordIndex);
+        if (!isNaN(idx)) return idx;
+      }
+    }
+
+    // Nearest-neighbour fallback: search in a radius around the tap point.
+    // This saves taps that land in whitespace between tightly-spaced words.
+    const SEARCH_RADIUS = 28; // px — roughly one line-height
+    let best = null;
+    let bestDist = SEARCH_RADIUS * SEARCH_RADIUS;
+
+    for (const span of wordSpans) {
+      const r = span.getBoundingClientRect();
+      const cx = (r.left + r.right) / 2;
+      const cy = (r.top + r.bottom) / 2;
+      const d = (cx - x) ** 2 + (cy - y) ** 2;
+      if (d < bestDist) { bestDist = d; best = span; }
+    }
+
+    if (best) {
+      const idx = parseInt(best.dataset.wordIndex);
+      if (!isNaN(idx)) return idx;
+    }
+    return null;
   }
 
-  // ---- Touch selection state ----
-  let isSelecting = false;      // selection mode is active
-  let selectionAnchor = null;   // word index that anchors the selection
+  // ---------------------------------------------------------------------------
+  // Selection handles — iOS-style draggable nubs at each end of the selection
+  // ---------------------------------------------------------------------------
+
+  const handleLayer  = document.createElement("div");
+  handleLayer.id     = "handle-layer";
+  handleLayer.setAttribute("aria-hidden", "true");
+  document.body.appendChild(handleLayer);
+
+  const startHandle = createHandle("start");
+  const endHandle   = createHandle("end");
+  handleLayer.appendChild(startHandle.el);
+  handleLayer.appendChild(endHandle.el);
+
+  // Word preview tooltip — shown above finger while dragging
+  const wordPreview = document.createElement("div");
+  wordPreview.id = "word-preview";
+  wordPreview.hidden = true;
+  document.body.appendChild(wordPreview);
+
+  function createHandle(type) {
+    const SIZE   = 22;   // circle diameter px
+    const STEM   = 14;   // stem height px
+    const TOTAL  = SIZE + STEM;
+    const R      = SIZE / 2;
+    const AMBER  = "#f5a623";
+
+    const el = document.createElement("div");
+    el.className = "sel-handle sel-handle--" + type;
+    el.hidden = true;
+
+    // SVG: circle with a short stem, mirrored for start vs end
+    const svg = `<svg width="${SIZE}" height="${TOTAL}"
+        viewBox="0 0 ${SIZE} ${TOTAL}"
+        xmlns="http://www.w3.org/2000/svg"
+        style="display:block;${type === "start" ? "transform:rotate(180deg);" : ""}">
+      <line x1="${R}" y1="0" x2="${R}" y2="${STEM}"
+            stroke="${AMBER}" stroke-width="2.5" stroke-linecap="round"/>
+      <circle cx="${R}" cy="${STEM + R}" r="${R - 1}" fill="${AMBER}"/>
+    </svg>`;
+    el.innerHTML = svg;
+
+    // Pointer capture makes the drag track reliably even when finger moves off the element
+    el.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      el.setPointerCapture(e.pointerId);
+      onHandleDragStart(type);
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (!el.hasPointerCapture(e.pointerId)) return;
+      e.preventDefault();
+      onHandleDrag(type, e.clientX, e.clientY);
+    });
+    el.addEventListener("pointerup", (e) => {
+      el.releasePointerCapture(e.pointerId);
+      onHandleDragEnd();
+    });
+    el.addEventListener("pointercancel", (e) => {
+      el.releasePointerCapture(e.pointerId);
+      onHandleDragEnd();
+    });
+
+    return { el };
+  }
+
+  // Which handle is being dragged: "start" | "end" | null
+  let draggingHandle = null;
+
+  function onHandleDragStart(type) {
+    draggingHandle = type;
+    wordPreview.hidden = false;
+  }
+
+  function onHandleDrag(type, clientX, clientY) {
+    // Offset upward so the finger doesn't cover the text being targeted
+    const probeY = clientY - 36;
+    const idx = getWordIdxFromPoint(clientX, probeY);
+    if (idx === null) return;
+
+    if (type === "start") {
+      const newStart = Math.min(idx, highlightEnd !== null ? highlightEnd : idx);
+      if (newStart !== highlightStart) {
+        highlightStart = newStart;
+        selectionAnchor = highlightEnd; // pivot becomes the end
+        requestAnimationFrame(() => {
+          updateHighlightSelectionDOM();
+          positionHandles();
+        });
+      }
+    } else {
+      const newEnd = Math.max(idx, highlightStart !== null ? highlightStart : idx);
+      if (newEnd !== highlightEnd) {
+        highlightEnd = newEnd;
+        requestAnimationFrame(() => {
+          updateHighlightSelectionDOM();
+          positionHandles();
+        });
+      }
+    }
+
+    // Update word preview tooltip
+    if (wordSpans[idx]) {
+      wordPreview.textContent = wordSpans[idx].textContent.trim();
+      // Position the pill above the finger
+      const previewX = Math.max(8, Math.min(window.innerWidth - 80, clientX - 40));
+      const previewY = clientY - 72;
+      wordPreview.style.left = previewX + "px";
+      wordPreview.style.top  = previewY + "px";
+      wordPreview.hidden = false;
+    }
+  }
+
+  function onHandleDragEnd() {
+    draggingHandle = null;
+    wordPreview.hidden = true;
+    if (highlightStart !== null && highlightEnd !== null) {
+      pendingHighlight = { start: highlightStart, end: highlightEnd };
+      saveHighlightBar.hidden = false;
+    }
+  }
+
+  /**
+   * Position the two handles at the bottom-left of the first selected word
+   * and the bottom-right of the last selected word.
+   */
+  function positionHandles() {
+    if (highlightStart === null || highlightEnd === null) {
+      startHandle.el.hidden = true;
+      endHandle.el.hidden   = true;
+      return;
+    }
+
+    const firstSpan = wordSpans[highlightStart];
+    const lastSpan  = wordSpans[highlightEnd];
+    if (!firstSpan || !lastSpan) return;
+
+    const fr = firstSpan.getBoundingClientRect();
+    const lr = lastSpan.getBoundingClientRect();
+    const STEM = 14;
+
+    // Start handle: top of stem sits at bottom-left of first word
+    startHandle.el.style.left = (fr.left + window.scrollX) + "px";
+    startHandle.el.style.top  = (fr.bottom + window.scrollY - STEM) + "px";
+    startHandle.el.hidden = false;
+
+    // End handle: top of stem sits at bottom-right of last word
+    endHandle.el.style.left = (lr.right + window.scrollX - 22) + "px";
+    endHandle.el.style.top  = (lr.bottom + window.scrollY - STEM) + "px";
+    endHandle.el.hidden = false;
+  }
+
+  // ---- Core selection state ----
+  let isSelecting    = false;
+  let selectionAnchor = null;
   let longPressTimer = null;
+  let longPressStart = null;    // { x, y } to detect actual movement vs finger jitter
   let longPressWordIdx = null;
 
-  // Double-tap detection
-  let lastTapWordIdx = null;
-  let lastTapTimestamp = 0;
-  const DOUBLE_TAP_MS = 350;
-
-  // rAF batching — only commit DOM changes once per frame
+  // rAF batching
   let rafScheduled = false;
   let rafPendingStart = null;
-  let rafPendingEnd = null;
+  let rafPendingEnd   = null;
 
   function scheduleSelectionRender(start, end) {
     rafPendingStart = start;
-    rafPendingEnd = end;
+    rafPendingEnd   = end;
     if (!rafScheduled) {
       rafScheduled = true;
       requestAnimationFrame(() => {
         rafScheduled = false;
         highlightStart = rafPendingStart;
-        highlightEnd = rafPendingEnd;
+        highlightEnd   = rafPendingEnd;
         updateHighlightSelectionDOM();
+        positionHandles();
       });
     }
   }
@@ -766,59 +941,76 @@
   function enterSelectionMode(anchorIdx) {
     isSelecting = true;
     selectionAnchor = anchorIdx;
-    scheduleSelectionRender(anchorIdx, anchorIdx);
+    highlightStart = anchorIdx;
+    highlightEnd   = anchorIdx;
+    updateHighlightSelectionDOM();
+    positionHandles();
     selectionModeBanner.hidden = false;
-    saveHighlightBar.hidden = true;
+    saveHighlightBar.hidden = false;
+    pendingHighlight = { start: anchorIdx, end: anchorIdx };
     if (navigator.vibrate) navigator.vibrate(40);
   }
 
   function abortTouchSelection() {
     if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
-    isSelecting = false;
+    isSelecting     = false;
     selectionAnchor = null;
     longPressWordIdx = null;
-    lastTapWordIdx = null;
-    lastTapTimestamp = 0;
-    rafScheduled = false;
+    longPressStart   = null;
+    rafScheduled     = false;
     clearHighlightSelection();
   }
+
+  // Prevent iOS from showing its native text selection / "Look Up" popup
+  textArea.addEventListener("contextmenu", (e) => e.preventDefault());
 
   textArea.addEventListener("touchstart", (e) => {
     const touch = e.touches[0];
     const idx = getWordIdxFromPoint(touch.clientX, touch.clientY);
 
+    // Tapped empty space while selecting — cancel
     if (idx === null) {
       if (isSelecting) abortTouchSelection();
       return;
     }
 
     if (isSelecting) {
-      // Block scroll and handle word tap in touchend
-      e.preventDefault();
+      // While handles are visible the user can tap a different word to move
+      // the nearer endpoint — but primarily they'll drag handles.
+      // Just record the position; we handle it in touchend.
       longPressWordIdx = idx;
       return;
     }
 
-    // Start 250ms long-press timer for drag-style selection
+    // Start 400ms long-press (slightly longer than before — avoids misfire on
+    // regular taps, but still fast enough to feel responsive)
     longPressWordIdx = idx;
-    longPressTimer = setTimeout(() => {
+    longPressStart   = { x: touch.clientX, y: touch.clientY };
+    longPressTimer   = setTimeout(() => {
       longPressTimer = null;
       enterSelectionMode(longPressWordIdx);
-    }, 250);
-  }, { passive: false });
+    }, 400);
+  }, { passive: true });
 
   textArea.addEventListener("touchmove", (e) => {
-    // Any movement before timer fires = scrolling — cancel long-press
-    if (longPressTimer) {
-      clearTimeout(longPressTimer);
-      longPressTimer = null;
-      longPressWordIdx = null;
+    // Give the user 10 px of slack so a tiny finger wobble doesn't cancel the
+    // long-press (readest uses the same tolerance for their pointer move handler)
+    if (longPressTimer && longPressStart) {
+      const touch = e.touches[0];
+      const dx = Math.abs(touch.clientX - longPressStart.x);
+      const dy = Math.abs(touch.clientY - longPressStart.y);
+      if (dx > 10 || dy > 10) {
+        clearTimeout(longPressTimer);
+        longPressTimer   = null;
+        longPressWordIdx = null;
+        longPressStart   = null;
+      }
     }
 
     if (!isSelecting) return;
 
-    e.preventDefault(); // block scroll while actively selecting
-
+    // Drag within the text area extends the selection from the anchor
+    e.preventDefault();
     const touch = e.touches[0];
     const idx = getWordIdxFromPoint(touch.clientX, touch.clientY);
     if (idx === null) return;
@@ -829,56 +1021,35 @@
     );
   }, { passive: false });
 
-  textArea.addEventListener("touchend", () => {
+  textArea.addEventListener("touchend", (e) => {
     if (longPressTimer) {
-      // Short tap (timer didn't fire) — check for double-tap or seek
+      // Short tap — seek audio to that word (no selection)
       clearTimeout(longPressTimer);
-      longPressTimer = null;
+      longPressTimer   = null;
       const idx = longPressWordIdx;
       longPressWordIdx = null;
-
-      if (idx !== null) {
-        const now = Date.now();
-        if (lastTapWordIdx === idx && now - lastTapTimestamp < DOUBLE_TAP_MS) {
-          // Double-tap — enter selection mode
-          lastTapWordIdx = null;
-          lastTapTimestamp = 0;
-          enterSelectionMode(idx);
-        } else {
-          // Single tap — seek audio
-          onWordSeek(idx);
-          lastTapWordIdx = idx;
-          lastTapTimestamp = now;
-        }
-      }
+      longPressStart   = null;
+      if (idx !== null) onWordSeek(idx);
       return;
     }
 
     if (!isSelecting) return;
-
-    // Check if this was a tap in selection mode (extend selection)
-    const idx = longPressWordIdx;
     longPressWordIdx = null;
 
-    if (idx !== null && highlightStart !== null) {
-      // Tap extended the selection — update range
-      const start = Math.min(selectionAnchor, idx);
-      const end = Math.max(selectionAnchor, idx);
-      highlightStart = start;
-      highlightEnd = end;
-      updateHighlightSelectionDOM();
-    }
-
-    // Show save bar whenever there's an active selection
+    // Finalise selection
     if (highlightStart !== null && highlightEnd !== null) {
       pendingHighlight = { start: highlightStart, end: highlightEnd };
       saveHighlightBar.hidden = false;
+      positionHandles();
     }
-    // Stay in selection mode so user can extend further if needed
   });
 
   textArea.addEventListener("touchcancel", () => {
-    abortTouchSelection();
+    if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+    longPressStart   = null;
+    longPressWordIdx = null;
+    // Don't abort full selection on cancel — user might have just lifted their
+    // finger momentarily. Handles stay visible.
   });
 
   // ---- Mouse events (desktop) ----
@@ -893,9 +1064,12 @@
     mouseDragAnchor = idx;
     isMouseDragging = false;
     highlightStart = idx;
-    highlightEnd = idx;
+    highlightEnd   = idx;
+    selectionAnchor = idx;
+    isSelecting = true;
     updateHighlightSelectionDOM();
-    e.preventDefault(); // prevent native browser text selection
+    positionHandles();
+    e.preventDefault();
   });
 
   document.addEventListener("mousemove", (e) => {
@@ -904,8 +1078,9 @@
     if (idx === null || idx === highlightEnd) return;
     if (idx !== mouseDragAnchor) isMouseDragging = true;
     highlightStart = Math.min(mouseDragAnchor, idx);
-    highlightEnd = Math.max(mouseDragAnchor, idx);
+    highlightEnd   = Math.max(mouseDragAnchor, idx);
     updateHighlightSelectionDOM();
+    positionHandles();
   });
 
   document.addEventListener("mouseup", () => {
@@ -922,12 +1097,14 @@
     isMouseDragging = false;
   });
 
-  // Click on non-word area cancels any pending selection
+  // Click on non-word area cancels pending selection
   document.addEventListener("click", (e) => {
     if (
       e.target.closest(".word") ||
       e.target.closest(".save-highlight-bar") ||
-      e.target.closest(".controls-bar")
+      e.target.closest(".controls-bar") ||
+      e.target.closest("#handle-layer") ||
+      e.target.closest("#word-preview")
     ) return;
     clearHighlightSelection();
   });
@@ -943,13 +1120,16 @@
   }
 
   function clearHighlightSelection() {
-    highlightStart = null;
-    highlightEnd = null;
+    highlightStart  = null;
+    highlightEnd    = null;
     pendingHighlight = null;
-    isSelecting = false;
+    isSelecting     = false;
     selectionAnchor = null;
-    saveHighlightBar.hidden = true;
+    saveHighlightBar.hidden    = true;
     selectionModeBanner.hidden = true;
+    startHandle.el.hidden = true;
+    endHandle.el.hidden   = true;
+    wordPreview.hidden    = true;
     wordSpans.forEach((span) => span.classList.remove("selecting"));
   }
 

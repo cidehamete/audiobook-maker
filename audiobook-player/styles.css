@@ -185,6 +185,9 @@ body {
   padding: 1.5rem 1.25rem 2rem;
   /* Prevent rubber-band bounce from interfering with scroll sync */
   overscroll-behavior: contain;
+  /* Prevent iOS long-press callout (dictionary bubble, etc.) from appearing
+     while the user is trying to make a highlight selection */
+  -webkit-touch-callout: none;
 }
 
 .text-para {
@@ -272,6 +275,55 @@ body {
   z-index: 40;
   pointer-events: none;
   letter-spacing: 0.04em;
+}
+
+/* ---- iOS-style selection handles ---- */
+
+#handle-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;  /* pass-through by default */
+  z-index: 45;
+}
+
+.sel-handle {
+  position: absolute;
+  width: 22px;
+  height: 36px;           /* stem (14) + circle (22) */
+  cursor: pointer;
+  pointer-events: auto;  /* handles ARE interactive */
+  touch-action: none;    /* let pointer events handle everything */
+  /* Slightly oversized hit area via padding so the handle is easy to grab */
+  padding: 6px;
+  margin: -6px;
+  box-sizing: content-box;
+}
+
+/* Word preview tooltip shown above the finger while dragging a handle */
+#word-preview {
+  position: fixed;
+  background: var(--color-amber);
+  color: var(--color-amber-text);
+  font-family: var(--font-reading);
+  font-size: 0.9rem;
+  font-weight: 600;
+  padding: 0.3rem 0.75rem;
+  border-radius: 20px;
+  pointer-events: none;
+  z-index: 60;
+  white-space: nowrap;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 12px rgba(0,0,0,0.5);
+  transform: translateY(0);
+  /* Small upward animation when it appears */
+  animation: previewPop 120ms ease;
+}
+
+@keyframes previewPop {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 
 .no-text {
