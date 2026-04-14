@@ -221,8 +221,11 @@
     // Apply saved highlights for this chapter
     applySavedHighlightsToDOM();
 
-    // Build word position cache after the browser has laid out the new text
-    requestAnimationFrame(() => buildWordPositionCache());
+    // Build word position cache and loupe content after layout settles
+    requestAnimationFrame(() => {
+      buildWordPositionCache();
+      buildLoupeContent();
+    });
 
     // Load audio
     audio.src = chapter.audio_url;
@@ -855,15 +858,20 @@
 
   let loupeWordSpans = [];   // indexed clone of word spans inside the loupe
 
-  function openLoupe() {
-    // Clone text area content so the loupe shows identical text + styles.
-    // Setting the same width ensures paragraphs wrap at the same column,
-    // so cached word positions line up with the clone's layout.
-    loupeInner.innerHTML    = textArea.innerHTML;
-    loupeInner.style.width  = textArea.clientWidth + "px";
+  // Build loupe content once per chapter (not per drag start — cloning 650 spans
+  // on every touchstart caused the freeze).
+  function buildLoupeContent() {
+    loupeInner.innerHTML   = textArea.innerHTML;
+    loupeInner.style.width = textArea.clientWidth + "px";
     loupeWordSpans = Array.from(loupeInner.querySelectorAll(".word"));
+  }
+
+  function openLoupe(clientX, clientY, wordIdx) {
     loupeEl.classList.add("loupe--visible");
     loupeStem.classList.add("loupe--visible");
+    // Position immediately so the loupe appears in the right place,
+    // not at (0,0) waiting for the first touchmove.
+    updateLoupe(clientX, clientY, wordIdx);
   }
 
   function updateLoupe(clientX, clientY, wordIdx) {
@@ -882,16 +890,13 @@
     loupeStem.style.top  = (ly + LOUPE_SIZE + 1) + "px";
 
     // --- Pan/zoom inner content to centre on the current word ---
-    // wordCX / wordCY are scroll-adjusted container-relative coords.
-    // translate(tx, ty) scale(S) maps container point (cx, cy) → loupe point:
-    //   lx = tx + cx * S  →  tx = LOUPE_R − cx * S
-    //   ly = ty + cy * S  →  ty = LOUPE_R − cy * S
-    // We subtract current scrollTop so the word stays visually centred
-    // even as the user has scrolled since the cache was built.
-    const cx = wordCX[wordIdx];
-    const cy = wordCY[wordIdx] - textArea.scrollTop; // convert to container-viewport-relative
-    const tx = LOUPE_R - cx * LOUPE_SCALE;
-    const ty = LOUPE_R - cy * LOUPE_SCALE;
+    // wordCX / wordCY are absolute positions within the scrollable content
+    // (scroll-invariant — built into the cache at build time). The clone has
+    // the same layout so word i is at the same absolute (cx, cy) in the clone.
+    // translate(tx,ty) scale(S) maps clone point (cx,cy) to loupe centre:
+    //   tx = LOUPE_R - cx * S,  ty = LOUPE_R - cy * S
+    const tx = LOUPE_R - wordCX[wordIdx] * LOUPE_SCALE;
+    const ty = LOUPE_R - wordCY[wordIdx] * LOUPE_SCALE;
     loupeInner.style.transform = `translate(${tx}px,${ty}px) scale(${LOUPE_SCALE})`;
 
     // --- Sync selecting highlight for visible words only (cheap) ---
@@ -926,7 +931,7 @@
     const svg = `<svg width="${SIZE}" height="${TOTAL}"
         viewBox="0 0 ${SIZE} ${TOTAL}"
         xmlns="http://www.w3.org/2000/svg"
-        style="display:block;${type === "start" ? "transform:rotate(180deg);" : ""}">
+        style="display:block;">
       <line x1="${R}" y1="0" x2="${R}" y2="${STEM}"
             stroke="${AMBER}" stroke-width="3" stroke-linecap="round"/>
       <circle cx="${R}" cy="${STEM + R}" r="${R - 1}" fill="${AMBER}"/>
@@ -940,7 +945,7 @@
       e.stopPropagation();
       const touch = e.touches[0];
       const touchId = touch.identifier;
-      onHandleDragStart(type);
+      onHandleDragStart(type, touch.clientX, touch.clientY);
 
       let pendingDragX = 0, pendingDragY = 0, dragRafId = null;
       function onMove(ev) {
@@ -975,7 +980,7 @@
       e.preventDefault();
       e.stopPropagation();
       el.setPointerCapture(e.pointerId);
-      onHandleDragStart(type);
+      onHandleDragStart(type, e.clientX, e.clientY);
     });
     el.addEventListener("pointermove", (e) => {
       if (e.pointerType === "touch") return;
@@ -1000,9 +1005,12 @@
   // Which handle is being dragged: "start" | "end" | null
   let draggingHandle = null;
 
-  function onHandleDragStart(type) {
+  function onHandleDragStart(type, clientX, clientY) {
     draggingHandle = type;
-    openLoupe();
+    const wordIdx = type === "start" ? highlightStart : highlightEnd;
+    if (wordIdx !== null) {
+      openLoupe(clientX, clientY, wordIdx);
+    }
   }
 
   function onHandleDrag(type, clientX, clientY) {
