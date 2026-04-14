@@ -220,7 +220,7 @@ body {
 .word {
   cursor: pointer;
   border-radius: 3px;
-  transition: background var(--transition);
+  /* No transition — avoids repaint on all 3000+ spans when selection changes */
   /* Prevent iOS long-press text selection when tapping to highlight */
   -webkit-user-select: none;
   user-select: none;

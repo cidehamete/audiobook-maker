@@ -25,8 +25,6 @@
   // Saved highlights: array of objects
   let savedHighlights = [];
 
-  // Sentence-level highlighting
-  let sentences = [];           // array of { startIndex, endIndex } into timestampData.words
   let currentPara = null;         // the <p> element currently being read
 
   // Progress auto-save
@@ -104,14 +102,17 @@
     setupControls();
     hideLoading();
 
-    // Auto-save position every 10 seconds
-    setInterval(saveProgress, 10_000);
+    // Auto-save position every 10 seconds; clear the interval when the page unloads
+    const saveIntervalId = setInterval(saveProgress, 10_000);
 
     // Save immediately when the page is hidden or closed
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") saveProgress();
     });
-    window.addEventListener("pagehide", saveProgress);
+    window.addEventListener("pagehide", () => {
+      clearInterval(saveIntervalId);
+      saveProgress();
+    });
 
     resumeProgress();
   }
@@ -180,7 +181,6 @@
     audio.src = "";
     currentWordIndex = -1;
     if (currentPara) { currentPara.classList.remove("current-para"); currentPara = null; }
-    sentences = [];
     wordSpans = [];
     clearHighlightSelection();
 
@@ -217,9 +217,6 @@
 
     // Render text
     renderChapterText(chapterText, timestampData.words);
-
-    // Build sentence groups from timestamp words
-    sentences = buildSentences(timestampData.words || []);
 
     // Apply saved highlights for this chapter
     applySavedHighlightsToDOM();
@@ -362,25 +359,29 @@
   // Audio sync
   // ---------------------------------------------------------------------------
 
+  let lastUIUpdate = 0;  // timestamp of last scrubber/time-display update
+
   audio.addEventListener("timeupdate", () => {
     if (isScrubbing) return;
     const t = audio.currentTime;
 
-    // Update scrubber
+    // Word sync runs every tick (binary search is O(log N), cheap)
+    if (timestampData && timestampData.words.length > 0) {
+      const idx = binarySearchWord(timestampData.words, t);
+      if (idx !== currentWordIndex) setCurrentWord(idx);
+    }
+
+    // Scrubber, time display, and mediaSession only need ~4 updates/sec max.
+    // Throttle to once per 250ms to avoid layout work on every browser tick.
+    const now = performance.now();
+    if (now - lastUIUpdate < 250) return;
+    lastUIUpdate = now;
+
     if (audio.duration && isFinite(audio.duration)) {
       scrubber.value = (t / audio.duration) * 100;
     }
     timeCurrent.textContent = formatTime(t);
 
-    // Binary search for current word
-    if (timestampData && timestampData.words.length > 0) {
-      const idx = binarySearchWord(timestampData.words, t);
-      if (idx !== currentWordIndex) {
-        setCurrentWord(idx);
-      }
-    }
-
-    // Keep lock-screen scrubber accurate
     if ("mediaSession" in navigator && audio.duration && isFinite(audio.duration)) {
       try {
         navigator.mediaSession.setPositionState({
@@ -463,40 +464,28 @@
     }
   }
 
+  // Cache the text area height — it only changes on window resize, not per word.
+  let textAreaH = 0;
+  new ResizeObserver(() => { textAreaH = textArea.clientHeight; }).observe(textArea);
+
   function scrollWordIntoView(el) {
+    const h = textAreaH || textArea.clientHeight;
+    const scrollTop = textArea.scrollTop;
+    const margin = h * 0.3;
+    const viewTop = scrollTop + margin;
+    const viewBottom = scrollTop + h - margin;
+
+    // Use offsetTop (no forced layout) to check if the word is already visible
+    const elTop = el.offsetTop;
+    if (elTop >= viewTop && elTop <= viewBottom) return;  // already in view — skip
+
+    // Only now do the full getBoundingClientRect for precise centering
     const rect = el.getBoundingClientRect();
     const textRect = textArea.getBoundingClientRect();
-
-    const relTop = rect.top - textRect.top + textArea.scrollTop;
-    const targetScroll = relTop - textArea.clientHeight / 2 + rect.height / 2;
-
-    // Only scroll if the word is outside the comfortable middle zone
-    const margin = textArea.clientHeight * 0.3;
-    const current = textArea.scrollTop;
-    const viewTop = current + margin;
-    const viewBottom = current + textArea.clientHeight - margin;
-
-    if (relTop < viewTop || relTop > viewBottom) {
-      textArea.scrollTo({ top: Math.max(0, targetScroll), behavior: "smooth" });
-    }
+    const relTop = rect.top - textRect.top + scrollTop;
+    textArea.scrollTo({ top: Math.max(0, relTop - h / 2 + rect.height / 2), behavior: "smooth" });
   }
 
-  // ---------------------------------------------------------------------------
-  // Sentence builder
-  // ---------------------------------------------------------------------------
-
-  function buildSentences(words) {
-    const result = [];
-    if (!words || words.length === 0) return result;
-    let startIndex = 0;
-    for (let i = 0; i < words.length; i++) {
-      if (/[.!?]$/.test(words[i].word) || i === words.length - 1) {
-        result.push({ startIndex, endIndex: i });
-        startIndex = i + 1;
-      }
-    }
-    return result;
-  }
 
   // ---------------------------------------------------------------------------
   // Media Session API (lock screen / AirPods controls)
