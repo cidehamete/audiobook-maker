@@ -780,8 +780,8 @@
   document.body.appendChild(wordPreview);
 
   function createHandle(type) {
-    const SIZE   = 22;   // circle diameter px
-    const STEM   = 14;   // stem height px
+    const SIZE   = 28;   // circle diameter px
+    const STEM   = 16;   // stem height px
     const TOTAL  = SIZE + STEM;
     const R      = SIZE / 2;
     const AMBER  = "#f5a623";
@@ -835,7 +835,7 @@
 
   function onHandleDrag(type, clientX, clientY) {
     // Offset upward so the finger doesn't cover the text being targeted
-    const probeY = clientY - 36;
+    const probeY = clientY - 44;
     const idx = getWordIdxFromPoint(clientX, probeY);
     if (idx === null) return;
 
@@ -898,7 +898,8 @@
 
     const fr = firstSpan.getBoundingClientRect();
     const lr = lastSpan.getBoundingClientRect();
-    const STEM = 14;
+    const STEM = 16;
+    const SIZE = 28;
 
     // getBoundingClientRect() is viewport-relative. #handle-layer is
     // position:fixed (also viewport-relative), so its absolute children
@@ -907,7 +908,7 @@
     startHandle.el.style.top  = (fr.bottom - STEM) + "px";
     startHandle.el.hidden = false;
 
-    endHandle.el.style.left = (lr.right - 22) + "px";
+    endHandle.el.style.left = (lr.right - SIZE) + "px";
     endHandle.el.style.top  = (lr.bottom - STEM) + "px";
     endHandle.el.hidden = false;
   }
@@ -915,6 +916,7 @@
   // ---- Core selection state ----
   let isSelecting    = false;
   let selectionAnchor = null;
+  let selectionDragged = false;  // true if finger moved during current selection touch
   let longPressTimer = null;
   let longPressStart = null;    // { x, y } to detect actual movement vs finger jitter
   let longPressWordIdx = null;
@@ -942,6 +944,7 @@
   function enterSelectionMode(anchorIdx) {
     isSelecting = true;
     selectionAnchor = anchorIdx;
+    selectionDragged = false;
     highlightStart = anchorIdx;
     highlightEnd   = anchorIdx;
     updateHighlightSelectionDOM();
@@ -954,8 +957,9 @@
 
   function abortTouchSelection() {
     if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
-    isSelecting     = false;
-    selectionAnchor = null;
+    isSelecting      = false;
+    selectionAnchor  = null;
+    selectionDragged = false;
     longPressWordIdx = null;
     longPressStart   = null;
     rafScheduled     = false;
@@ -983,29 +987,28 @@
       return;
     }
 
-    // Start 300ms long-press. We use 300ms (not 400ms) so our timer fires
-    // before iOS Safari's own long-press threshold (~500ms). With passive:false
-    // below, iOS waits for our handler before acting, which alone prevents most
-    // hijacking — but the shorter threshold is an extra safety margin.
+    // Start 450ms long-press. 450ms gives a clear tactile distinction between
+    // a tap and a hold, while still well under iOS Safari's ~500ms threshold.
+    // With passive:false below iOS waits for our handler, preventing hijacking.
     longPressWordIdx = idx;
     longPressStart   = { x: touch.clientX, y: touch.clientY };
     longPressTimer   = setTimeout(() => {
       longPressTimer = null;
       enterSelectionMode(longPressWordIdx);
-    }, 300);
+    }, 450);
   // passive: false is critical on iOS Safari. With passive: true the browser
   // is free to handle the touch immediately (showing its own callout/selection
   // UI) and fires touchcancel, killing our timer before it can fire.
   }, { passive: false });
 
   textArea.addEventListener("touchmove", (e) => {
-    // Give the user 10 px of slack so a tiny finger wobble doesn't cancel the
-    // long-press (readest uses the same tolerance for their pointer move handler)
+    // Give the user 15 px of slack so a finger wobble doesn't cancel the
+    // long-press. 15px matches the jitter budget used in many reading apps.
     if (longPressTimer && longPressStart) {
       const touch = e.touches[0];
       const dx = Math.abs(touch.clientX - longPressStart.x);
       const dy = Math.abs(touch.clientY - longPressStart.y);
-      if (dx > 10 || dy > 10) {
+      if (dx > 15 || dy > 15) {
         clearTimeout(longPressTimer);
         longPressTimer   = null;
         longPressWordIdx = null;
@@ -1021,6 +1024,7 @@
     const idx = getWordIdxFromPoint(touch.clientX, touch.clientY);
     if (idx === null) return;
 
+    selectionDragged = true;
     scheduleSelectionRender(
       Math.min(selectionAnchor, idx),
       Math.max(selectionAnchor, idx)
@@ -1029,7 +1033,7 @@
 
   textArea.addEventListener("touchend", (e) => {
     if (longPressTimer) {
-      // Short tap — seek audio to that word (no selection)
+      // Short tap while NOT in selection mode — seek audio to that word
       clearTimeout(longPressTimer);
       longPressTimer   = null;
       const idx = longPressWordIdx;
@@ -1040,9 +1044,28 @@
     }
 
     if (!isSelecting) return;
+
+    const tappedIdx = longPressWordIdx;
     longPressWordIdx = null;
 
-    // Finalise selection
+    // If the user tapped a word without dragging, snap the nearer endpoint.
+    // This implements the "Tap a word to extend" behaviour shown in the banner.
+    if (tappedIdx !== null && !selectionDragged &&
+        highlightStart !== null && highlightEnd !== null) {
+      const distToStart = Math.abs(tappedIdx - highlightStart);
+      const distToEnd   = Math.abs(tappedIdx - highlightEnd);
+      if (distToStart <= distToEnd) {
+        highlightStart = Math.min(tappedIdx, highlightEnd);
+      } else {
+        highlightEnd = Math.max(tappedIdx, highlightStart);
+      }
+      updateHighlightSelectionDOM();
+      positionHandles();
+    }
+
+    selectionDragged = false;  // reset for next touch
+
+    // Finalise selection — show save bar
     if (highlightStart !== null && highlightEnd !== null) {
       pendingHighlight = { start: highlightStart, end: highlightEnd };
       saveHighlightBar.hidden = false;

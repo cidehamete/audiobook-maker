@@ -292,14 +292,14 @@ body {
 
 .sel-handle {
   position: absolute;
-  width: 22px;
-  height: 36px;           /* stem (14) + circle (22) */
+  width: 28px;
+  height: 44px;           /* stem (16) + circle (28) */
   cursor: pointer;
   pointer-events: auto;  /* handles ARE interactive */
   touch-action: none;    /* let pointer events handle everything */
-  /* Slightly oversized hit area via padding so the handle is easy to grab */
-  padding: 6px;
-  margin: -6px;
+  /* Oversized hit area via padding — minimum 44px touch target (Apple HIG) */
+  padding: 10px;
+  margin: -10px;
   box-sizing: content-box;
 }
 
