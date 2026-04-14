@@ -62,7 +62,6 @@
   const saveHighlightBtn    = document.getElementById("save-highlight-btn");
   const copyHighlightBtn    = document.getElementById("copy-highlight-btn");
   const cancelHighlightBtn  = document.getElementById("cancel-highlight-btn");
-  const selectionModeBanner = document.getElementById("selection-mode-banner");
   const exportHighlightsBtn = document.getElementById("export-highlights-btn");
 
   const audio         = document.getElementById("audio-player");
@@ -780,8 +779,8 @@
   document.body.appendChild(wordPreview);
 
   function createHandle(type) {
-    const SIZE   = 28;   // circle diameter px
-    const STEM   = 16;   // stem height px
+    const SIZE   = 36;   // circle diameter px
+    const STEM   = 18;   // stem height px
     const TOTAL  = SIZE + STEM;
     const R      = SIZE / 2;
     const AMBER  = "#f5a623";
@@ -796,28 +795,58 @@
         xmlns="http://www.w3.org/2000/svg"
         style="display:block;${type === "start" ? "transform:rotate(180deg);" : ""}">
       <line x1="${R}" y1="0" x2="${R}" y2="${STEM}"
-            stroke="${AMBER}" stroke-width="2.5" stroke-linecap="round"/>
+            stroke="${AMBER}" stroke-width="3" stroke-linecap="round"/>
       <circle cx="${R}" cy="${STEM + R}" r="${R - 1}" fill="${AMBER}"/>
     </svg>`;
     el.innerHTML = svg;
 
-    // Pointer capture makes the drag track reliably even when finger moves off the element
+    // Use touch events with document-level tracking — this is the reliable iOS Safari
+    // pattern. Pointer events + pointer-events:none parent have a known dispatch bug on iOS.
+    el.addEventListener("touchstart", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const touch = e.touches[0];
+      const touchId = touch.identifier;
+      onHandleDragStart(type);
+
+      function onMove(ev) {
+        const t = Array.from(ev.changedTouches).find(t => t.identifier === touchId);
+        if (!t) return;
+        ev.preventDefault();
+        onHandleDrag(type, t.clientX, t.clientY);
+      }
+      function onEnd() {
+        document.removeEventListener("touchmove", onMove);
+        document.removeEventListener("touchend", onEnd);
+        document.removeEventListener("touchcancel", onEnd);
+        onHandleDragEnd();
+      }
+      document.addEventListener("touchmove", onMove, { passive: false });
+      document.addEventListener("touchend", onEnd);
+      document.addEventListener("touchcancel", onEnd);
+    }, { passive: false });
+
+    // Keep pointer events as fallback for mouse / stylus on desktop
     el.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "touch") return; // handled above
       e.preventDefault();
       e.stopPropagation();
       el.setPointerCapture(e.pointerId);
       onHandleDragStart(type);
     });
     el.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "touch") return;
       if (!el.hasPointerCapture(e.pointerId)) return;
       e.preventDefault();
       onHandleDrag(type, e.clientX, e.clientY);
     });
     el.addEventListener("pointerup", (e) => {
+      if (e.pointerType === "touch") return;
       el.releasePointerCapture(e.pointerId);
       onHandleDragEnd();
     });
     el.addEventListener("pointercancel", (e) => {
+      if (e.pointerType === "touch") return;
       el.releasePointerCapture(e.pointerId);
       onHandleDragEnd();
     });
@@ -898,8 +927,8 @@
 
     const fr = firstSpan.getBoundingClientRect();
     const lr = lastSpan.getBoundingClientRect();
-    const STEM = 16;
-    const SIZE = 28;
+    const STEM = 18;
+    const SIZE = 36;
 
     // getBoundingClientRect() is viewport-relative. #handle-layer is
     // position:fixed (also viewport-relative), so its absolute children
@@ -949,7 +978,6 @@
     highlightEnd   = anchorIdx;
     updateHighlightSelectionDOM();
     positionHandles();
-    selectionModeBanner.hidden = false;
     saveHighlightBar.hidden = false;
     pendingHighlight = { start: anchorIdx, end: anchorIdx };
     if (navigator.vibrate) navigator.vibrate(40);
@@ -1161,7 +1189,6 @@
     isSelecting     = false;
     selectionAnchor = null;
     saveHighlightBar.hidden    = true;
-    selectionModeBanner.hidden = true;
     startHandle.el.hidden = true;
     endHandle.el.hidden   = true;
     wordPreview.hidden    = true;
