@@ -26,7 +26,7 @@
   --color-amber:         #f5a623;     /* saved highlight: warm amber */
   --color-amber-bg:      rgba(245, 166, 35, 0.55);  /* bolder — visible outdoors */
   --color-amber-text:    #1a0e00;
-  --color-select-bg:     rgba(245, 166, 35, 0.35);  /* selection-in-progress */
+  --color-select-bg:     rgba(245, 166, 35, 0.50);  /* selection-in-progress */
 
   --header-height:       56px;
   --chapter-bar-height:  36px;
@@ -244,20 +244,19 @@ body {
   border-radius: 3px;
 }
 
-/* Selection in progress — bold amber so you can see it while walking */
+/* Selection in progress — amber wash, text colour untouched so it stays
+   readable in both light and dark mode */
 .word.selecting {
   background: var(--color-select-bg);
-  color: var(--color-amber-text);
   border-radius: 2px;
   /* Slight horizontal bleed so adjacent words look like a continuous bar */
   margin: 0 -1px;
   padding: 0 1px;
 }
 
-/* Saved highlight — solid, VoiceDream-style yellow bar */
+/* Saved highlight — brighter amber bar, same principle: don't override text */
 .word.saved-highlight {
   background: var(--color-amber-bg);
-  color: var(--color-amber-text);
   border-radius: 2px;
   cursor: pointer;
   margin: 0 -1px;
