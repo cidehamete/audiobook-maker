@@ -830,10 +830,86 @@
   handleLayer.appendChild(endHandle.el);
 
   // Word preview tooltip — shown above finger while dragging
+  // wordPreview pill is superseded by the loupe; keep the element for compat but hide it
   const wordPreview = document.createElement("div");
   wordPreview.id = "word-preview";
   wordPreview.hidden = true;
   document.body.appendChild(wordPreview);
+
+  // ---- Magnifier loupe -------------------------------------------------------
+  const LOUPE_SIZE  = 130;
+  const LOUPE_R     = LOUPE_SIZE / 2;
+  const LOUPE_SCALE = 1.5;
+
+  const loupeEl   = document.createElement("div");
+  loupeEl.id      = "loupe";
+  document.body.appendChild(loupeEl);
+
+  const loupeStem = document.createElement("div");
+  loupeStem.id    = "loupe-stem";
+  document.body.appendChild(loupeStem);
+
+  const loupeInner = document.createElement("div");
+  loupeInner.id    = "loupe-inner";
+  loupeEl.appendChild(loupeInner);
+
+  let loupeWordSpans = [];   // indexed clone of word spans inside the loupe
+
+  function openLoupe() {
+    // Clone text area content so the loupe shows identical text + styles.
+    // Setting the same width ensures paragraphs wrap at the same column,
+    // so cached word positions line up with the clone's layout.
+    loupeInner.innerHTML    = textArea.innerHTML;
+    loupeInner.style.width  = textArea.clientWidth + "px";
+    loupeWordSpans = Array.from(loupeInner.querySelectorAll(".word"));
+    loupeEl.classList.add("loupe--visible");
+    loupeStem.classList.add("loupe--visible");
+  }
+
+  function updateLoupe(clientX, clientY, wordIdx) {
+    if (!loupeEl.classList.contains("loupe--visible")) return;
+    if (!wordCX || wordIdx < 0 || wordIdx >= wordCX.length) return;
+
+    // --- Position loupe above the finger, clamped to viewport ---
+    const lx = Math.max(LOUPE_R + 6,
+                        Math.min(window.innerWidth - LOUPE_R - 6, clientX)) - LOUPE_R;
+    const ly = Math.max(6, clientY - LOUPE_SIZE - 36);
+    loupeEl.style.left = lx + "px";
+    loupeEl.style.top  = ly + "px";
+
+    // Stem sits directly below the loupe circle, centred on finger X
+    loupeStem.style.left = (Math.max(14, Math.min(window.innerWidth - 14, clientX)) - 8) + "px";
+    loupeStem.style.top  = (ly + LOUPE_SIZE + 1) + "px";
+
+    // --- Pan/zoom inner content to centre on the current word ---
+    // wordCX / wordCY are scroll-adjusted container-relative coords.
+    // translate(tx, ty) scale(S) maps container point (cx, cy) → loupe point:
+    //   lx = tx + cx * S  →  tx = LOUPE_R − cx * S
+    //   ly = ty + cy * S  →  ty = LOUPE_R − cy * S
+    // We subtract current scrollTop so the word stays visually centred
+    // even as the user has scrolled since the cache was built.
+    const cx = wordCX[wordIdx];
+    const cy = wordCY[wordIdx] - textArea.scrollTop; // convert to container-viewport-relative
+    const tx = LOUPE_R - cx * LOUPE_SCALE;
+    const ty = LOUPE_R - cy * LOUPE_SCALE;
+    loupeInner.style.transform = `translate(${tx}px,${ty}px) scale(${LOUPE_SCALE})`;
+
+    // --- Sync selecting highlight for visible words only (cheap) ---
+    const WIN = 50;
+    const lo  = Math.max(0, wordIdx - WIN);
+    const hi  = Math.min(loupeWordSpans.length - 1, wordIdx + WIN);
+    for (let i = lo; i <= hi; i++) {
+      const inSel = highlightStart !== null && highlightEnd !== null
+                    && i >= highlightStart && i <= highlightEnd;
+      loupeWordSpans[i].classList.toggle("selecting", inSel);
+    }
+  }
+
+  function closeLoupe() {
+    loupeEl.classList.remove("loupe--visible");
+    loupeStem.classList.remove("loupe--visible");
+  }
+  // ---------------------------------------------------------------------------
 
   function createHandle(type) {
     const SIZE   = 36;   // circle diameter px
@@ -926,7 +1002,7 @@
 
   function onHandleDragStart(type) {
     draggingHandle = type;
-    wordPreview.hidden = false;
+    openLoupe();
   }
 
   function onHandleDrag(type, clientX, clientY) {
@@ -958,21 +1034,13 @@
       }
     }
 
-    // Update word preview tooltip
-    if (wordSpans[idx]) {
-      wordPreview.textContent = wordSpans[idx].textContent.trim();
-      // Position the pill above the finger
-      const previewX = Math.max(8, Math.min(window.innerWidth - 80, clientX - 40));
-      const previewY = clientY - 72;
-      wordPreview.style.left = previewX + "px";
-      wordPreview.style.top  = previewY + "px";
-      wordPreview.hidden = false;
-    }
+    // Update loupe — replaces the old word-preview pill
+    updateLoupe(clientX, clientY, idx);
   }
 
   function onHandleDragEnd() {
     draggingHandle = null;
-    wordPreview.hidden = true;
+    closeLoupe();
     if (highlightStart !== null && highlightEnd !== null) {
       pendingHighlight = { start: highlightStart, end: highlightEnd };
       saveHighlightBar.hidden = false;
@@ -1066,6 +1134,34 @@
     }
   }
 
+  /**
+   * Find the first and last word on the same visual line as wordIdx.
+   * Uses the pre-built wordCY cache so there are no DOM reads.
+   * Words whose Y-centres are within LINE_Y_TOLERANCE px of each other
+   * are considered to be on the same line.
+   */
+  function getLineExtent(wordIdx) {
+    if (!wordCY || wordIdx < 0 || wordIdx >= wordCY.length) {
+      return { start: wordIdx, end: wordIdx };
+    }
+    const cy = wordCY[wordIdx];
+    const LINE_Y_TOLERANCE = 14; // px — roughly half a line-height
+
+    let lineStart = wordIdx;
+    for (let i = wordIdx - 1; i >= Math.max(0, wordIdx - 80); i--) {
+      if (Math.abs(wordCY[i] - cy) <= LINE_Y_TOLERANCE) lineStart = i;
+      else break;
+    }
+
+    let lineEnd = wordIdx;
+    for (let i = wordIdx + 1; i <= Math.min(wordCY.length - 1, wordIdx + 80); i++) {
+      if (Math.abs(wordCY[i] - cy) <= LINE_Y_TOLERANCE) lineEnd = i;
+      else break;
+    }
+
+    return { start: lineStart, end: lineEnd };
+  }
+
   function enterSelectionMode(anchorIdx) {
     // Clear press indicator on the anchor word
     wordSpans[anchorIdx]?.classList.remove("word--pressing");
@@ -1074,12 +1170,18 @@
     selectionDragged = false;
     lastTapTime = 0;   // prevent a third tap being mistaken for another double-tap
     lastTapIdx  = null;
-    highlightStart = anchorIdx;
-    highlightEnd   = anchorIdx;
+
+    // Start with the whole line selected so handles land at opposite ends of the
+    // screen — far enough apart that each one is easy to grab independently.
+    // The user then drags inward/outward to refine the selection.
+    const line = getLineExtent(anchorIdx);
+    highlightStart = line.start;
+    highlightEnd   = line.end;
+
     updateHighlightSelectionDOM();
     positionHandles();
     saveHighlightBar.hidden = false;
-    pendingHighlight = { start: anchorIdx, end: anchorIdx };
+    pendingHighlight = { start: line.start, end: line.end };
     if (navigator.vibrate) navigator.vibrate(40);
   }
 
@@ -1353,6 +1455,7 @@
     startHandle.el.hidden = true;
     endHandle.el.hidden   = true;
     wordPreview.hidden    = true;
+    closeLoupe();
     // Only clear the spans we know are marked — avoids scanning the whole chapter
     if (domSelectStart !== null) {
       for (let i = domSelectStart; i <= domSelectEnd; i++) {

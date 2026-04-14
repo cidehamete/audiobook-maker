@@ -343,6 +343,76 @@ p.current-para {
   to   { opacity: 1; transform: translateY(0); }
 }
 
+/* ---- Magnifier loupe (shown during handle drag) ---- */
+#loupe {
+  position: fixed;
+  width: 130px;
+  height: 130px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2.5px solid var(--color-amber);
+  /* Subtle glass highlight at top */
+  box-shadow: 0 4px 24px rgba(0,0,0,0.7),
+              inset 0 1px 0 rgba(255,255,255,0.10);
+  background: var(--color-bg);
+  pointer-events: none;
+  z-index: 200;
+  /* Appear / disappear animation */
+  opacity: 0;
+  transform: scale(0.82);
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+#loupe.loupe--visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Inner content — mirrors text-area typography and padding exactly */
+#loupe-inner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  /* Match .text-area padding so word positions align with the cache */
+  padding: 1.5rem 1.25rem 2rem;
+  pointer-events: none;
+  /* Suppress transitions inside the loupe — we reposition every frame */
+  transition: none !important;
+}
+
+/* Thin crosshair at loupe centre — marks exactly where the handle will land */
+#loupe::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 14px;
+  height: 1.5px;
+  background: var(--color-amber);
+  opacity: 0.6;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+/* Downward-pointing stem below the circle (like native iOS loupe) */
+#loupe-stem {
+  position: fixed;
+  width: 0;
+  height: 0;
+  border-left:  8px solid transparent;
+  border-right: 8px solid transparent;
+  border-top:   10px solid var(--color-amber);
+  pointer-events: none;
+  z-index: 199;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+#loupe-stem.loupe--visible {
+  opacity: 1;
+}
+
 .no-text {
   color: var(--color-text-muted);
   font-style: italic;
