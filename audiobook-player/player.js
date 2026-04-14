@@ -508,8 +508,17 @@
 
   new ResizeObserver(() => {
     textAreaH = textArea.clientHeight;
-    if (wordSpans.length > 0) buildWordPositionCache();
+    if (wordSpans.length > 0) {
+      buildWordPositionCache();
+      buildLoupeContent();
+    }
   }).observe(textArea);
+
+  // Reposition handles when the user scrolls while a selection is active.
+  // Without this, fixed-position handles drift off the selected words on scroll.
+  textArea.addEventListener("scroll", () => {
+    if (isSelecting) positionHandles();
+  }, { passive: true });
 
   function scrollWordIntoView(el) {
     const h = textAreaH || textArea.clientHeight;
