@@ -185,9 +185,13 @@ body {
   padding: 1.5rem 1.25rem 2rem;
   /* Prevent rubber-band bounce from interfering with scroll sync */
   overscroll-behavior: contain;
-  /* Prevent iOS long-press callout (dictionary bubble, etc.) from appearing
-     while the user is trying to make a highlight selection */
+  /* Prevent iOS from treating any long-press as text selection or showing
+     the system callout bubble — this stops iOS from firing touchcancel and
+     hijacking our long-press timer. Must be on the container, not just .word,
+     because <p>, <em>, <strong> children would otherwise still be selectable. */
   -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .text-para {

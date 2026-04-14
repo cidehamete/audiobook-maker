@@ -900,14 +900,15 @@
     const lr = lastSpan.getBoundingClientRect();
     const STEM = 14;
 
-    // Start handle: top of stem sits at bottom-left of first word
-    startHandle.el.style.left = (fr.left + window.scrollX) + "px";
-    startHandle.el.style.top  = (fr.bottom + window.scrollY - STEM) + "px";
+    // getBoundingClientRect() is viewport-relative. #handle-layer is
+    // position:fixed (also viewport-relative), so its absolute children
+    // use the same coordinate space — do NOT add window.scrollX/Y.
+    startHandle.el.style.left = fr.left + "px";
+    startHandle.el.style.top  = (fr.bottom - STEM) + "px";
     startHandle.el.hidden = false;
 
-    // End handle: top of stem sits at bottom-right of last word
-    endHandle.el.style.left = (lr.right + window.scrollX - 22) + "px";
-    endHandle.el.style.top  = (lr.bottom + window.scrollY - STEM) + "px";
+    endHandle.el.style.left = (lr.right - 22) + "px";
+    endHandle.el.style.top  = (lr.bottom - STEM) + "px";
     endHandle.el.hidden = false;
   }
 
@@ -982,15 +983,20 @@
       return;
     }
 
-    // Start 400ms long-press (slightly longer than before — avoids misfire on
-    // regular taps, but still fast enough to feel responsive)
+    // Start 300ms long-press. We use 300ms (not 400ms) so our timer fires
+    // before iOS Safari's own long-press threshold (~500ms). With passive:false
+    // below, iOS waits for our handler before acting, which alone prevents most
+    // hijacking — but the shorter threshold is an extra safety margin.
     longPressWordIdx = idx;
     longPressStart   = { x: touch.clientX, y: touch.clientY };
     longPressTimer   = setTimeout(() => {
       longPressTimer = null;
       enterSelectionMode(longPressWordIdx);
-    }, 400);
-  }, { passive: true });
+    }, 300);
+  // passive: false is critical on iOS Safari. With passive: true the browser
+  // is free to handle the touch immediately (showing its own callout/selection
+  // UI) and fires touchcancel, killing our timer before it can fire.
+  }, { passive: false });
 
   textArea.addEventListener("touchmove", (e) => {
     // Give the user 10 px of slack so a tiny finger wobble doesn't cancel the
@@ -1045,11 +1051,17 @@
   });
 
   textArea.addEventListener("touchcancel", () => {
+    // iOS Safari fires touchcancel during system interruptions (phone call,
+    // notification, etc.). We clear the pending long-press state so we don't
+    // accidentally enter selection mode after the interrupt, but we do NOT
+    // clear an already-established selection — handles stay visible.
+    // Crucially, we do NOT cancel longPressTimer here: with -webkit-user-select
+    // and -webkit-touch-callout suppressed, iOS should no longer fire
+    // touchcancel just because the user held their finger down, so if we do
+    // get a touchcancel it's a genuine interrupt and we should clean up gently.
     if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
     longPressStart   = null;
     longPressWordIdx = null;
-    // Don't abort full selection on cancel — user might have just lifted their
-    // finger momentarily. Handles stay visible.
   });
 
   // ---- Mouse events (desktop) ----
