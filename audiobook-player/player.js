@@ -726,7 +726,10 @@
    * Find the word span index at a viewport point, with a nearest-neighbour
    * fallback so tapping between words still works on dense mobile text.
    */
-  function getWordIdxFromPoint(x, y) {
+  // fastOnly=true skips the nearest-neighbour fallback (which calls
+  // getBoundingClientRect on every span — O(N) forced layout).
+  // Use fastOnly during continuous drags; leave it false for tap hit-testing.
+  function getWordIdxFromPoint(x, y, fastOnly = false) {
     // Direct hit
     const el = document.elementFromPoint(x, y);
     if (el) {
@@ -736,6 +739,8 @@
         if (!isNaN(idx)) return idx;
       }
     }
+
+    if (fastOnly) return null;
 
     // Nearest-neighbour fallback: search in a radius around the tap point.
     // This saves taps that land in whitespace between tightly-spaced words.
@@ -863,9 +868,10 @@
   }
 
   function onHandleDrag(type, clientX, clientY) {
-    // Offset upward so the finger doesn't cover the text being targeted
+    // Offset upward so the finger doesn't cover the text being targeted.
+    // fastOnly=true skips the O(N) nearest-neighbour scan during continuous drag.
     const probeY = clientY - 44;
-    const idx = getWordIdxFromPoint(clientX, probeY);
+    const idx = getWordIdxFromPoint(clientX, probeY, true);
     if (idx === null) return;
 
     if (type === "start") {
@@ -1172,14 +1178,48 @@
     clearHighlightSelection();
   });
 
+  // Track what the DOM currently reflects so we only touch changed spans.
+  let domSelectStart = null;
+  let domSelectEnd   = null;
+
   function updateHighlightSelectionDOM() {
-    wordSpans.forEach((span, idx) => {
-      const inRange =
-        highlightStart !== null &&
-        idx >= highlightStart &&
-        idx <= (highlightEnd !== null ? highlightEnd : highlightStart);
-      span.classList.toggle("selecting", inRange);
-    });
+    const newStart = (highlightStart !== null) ? highlightStart : null;
+    const newEnd   = (highlightEnd   !== null) ? highlightEnd   : newStart;
+
+    if (newStart === null) {
+      // Clear any existing selection
+      if (domSelectStart !== null) {
+        for (let i = domSelectStart; i <= domSelectEnd; i++) {
+          wordSpans[i]?.classList.remove("selecting");
+        }
+        domSelectStart = null;
+        domSelectEnd   = null;
+      }
+      return;
+    }
+
+    const prevStart = domSelectStart ?? newStart;
+    const prevEnd   = domSelectEnd   ?? (newStart - 1); // empty range if first call
+
+    // Remove "selecting" from words that left the range
+    for (let i = prevStart; i < newStart; i++)  wordSpans[i]?.classList.remove("selecting");
+    for (let i = newEnd + 1; i <= prevEnd; i++) wordSpans[i]?.classList.remove("selecting");
+
+    // Add "selecting" to words that entered the range
+    const addFrom = (domSelectStart === null) ? newStart : Math.max(newStart, prevEnd + 1);
+    const addTo   = (domSelectStart === null) ? newEnd   : Math.max(newEnd,   prevStart - 1);
+    // Simpler: just iterate the union and toggle only what changed
+    const lo = Math.min(prevStart, newStart);
+    const hi = Math.max(prevEnd,   newEnd);
+    for (let i = lo; i <= hi; i++) {
+      const wasIn = i >= prevStart && i <= prevEnd;
+      const isIn  = i >= newStart  && i <= newEnd;
+      if (isIn && !wasIn) wordSpans[i]?.classList.add("selecting");
+      if (!isIn && wasIn) wordSpans[i]?.classList.remove("selecting");
+    }
+
+    domSelectStart = newStart;
+    domSelectEnd   = newEnd;
   }
 
   function clearHighlightSelection() {
@@ -1192,7 +1232,14 @@
     startHandle.el.hidden = true;
     endHandle.el.hidden   = true;
     wordPreview.hidden    = true;
-    wordSpans.forEach((span) => span.classList.remove("selecting"));
+    // Only clear the spans we know are marked — avoids scanning the whole chapter
+    if (domSelectStart !== null) {
+      for (let i = domSelectStart; i <= domSelectEnd; i++) {
+        wordSpans[i]?.classList.remove("selecting");
+      }
+      domSelectStart = null;
+      domSelectEnd   = null;
+    }
   }
 
   // ---------------------------------------------------------------------------
