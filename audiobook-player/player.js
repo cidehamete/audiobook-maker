@@ -104,8 +104,14 @@
     setupControls();
     hideLoading();
 
-    // Auto-save position every 30 seconds
-    setInterval(saveProgress, 30_000);
+    // Auto-save position every 10 seconds
+    setInterval(saveProgress, 10_000);
+
+    // Save immediately when the page is hidden or closed
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") saveProgress();
+    });
+    window.addEventListener("pagehide", saveProgress);
 
     resumeProgress();
   }
@@ -571,13 +577,30 @@
   function resumeProgress() {
     const raw = localStorage.getItem(`progress:${manifest.slug}`);
     const saved = raw ? JSON.parse(raw) : null;
-    if (saved && saved.chapter_index != null) {
+    if (saved && saved.chapter_index != null && saved.audio_time > 5) {
       loadChapter(saved.chapter_index).then(() => {
         audio.currentTime = saved.audio_time || 0;
+        showResumeToast(saved);
       });
     } else {
       loadChapter(0);
     }
+  }
+
+  function showResumeToast(saved) {
+    const toast = document.getElementById("resume-toast");
+    if (!toast) return;
+    const chapter = manifest.chapters[saved.chapter_index];
+    const t = saved.audio_time || 0;
+    const mins = Math.floor(t / 60);
+    const secs = String(Math.floor(t % 60)).padStart(2, "0");
+    toast.textContent = `↩ ${chapter?.title || "Chapter " + (saved.chapter_index + 1)} · ${mins}:${secs}`;
+    toast.hidden = false;
+    toast.classList.remove("fade-out");
+    setTimeout(() => {
+      toast.classList.add("fade-out");
+      setTimeout(() => { toast.hidden = true; }, 400);
+    }, 3000);
   }
 
   // ---------------------------------------------------------------------------
