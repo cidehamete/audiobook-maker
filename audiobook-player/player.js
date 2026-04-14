@@ -715,8 +715,8 @@
   // fastOnly=true skips the nearest-neighbour fallback (which calls
   // getBoundingClientRect on every span — O(N) forced layout).
   // Use fastOnly during continuous drags; leave it false for tap hit-testing.
-  function getWordIdxFromPoint(x, y, fastOnly = false) {
-    // Direct hit
+  function getWordIdxFromPoint(x, y, fastOnly = false, nearHint = -1) {
+    // Direct hit — cheapest path
     const el = document.elementFromPoint(x, y);
     if (el) {
       const word = el.classList.contains("word") ? el : el.closest(".word");
@@ -728,13 +728,19 @@
 
     if (fastOnly) return null;
 
-    // Nearest-neighbour fallback: search in a radius around the tap point.
-    // This saves taps that land in whitespace between tightly-spaced words.
+    // Nearest-neighbour fallback: search within SEARCH_RADIUS of the point.
+    // If nearHint >= 0, only scan ±WINDOW words around that index — O(1) cost
+    // during handle drag. Without a hint, scan all spans — used only for taps.
     const SEARCH_RADIUS = 28; // px — roughly one line-height
+    const WINDOW = 40;        // words either side of the current handle position
     let best = null;
     let bestDist = SEARCH_RADIUS * SEARCH_RADIUS;
 
-    for (const span of wordSpans) {
+    const lo = nearHint >= 0 ? Math.max(0, nearHint - WINDOW) : 0;
+    const hi = nearHint >= 0 ? Math.min(wordSpans.length - 1, nearHint + WINDOW) : wordSpans.length - 1;
+
+    for (let i = lo; i <= hi; i++) {
+      const span = wordSpans[i];
       const r = span.getBoundingClientRect();
       const cx = (r.left + r.right) / 2;
       const cy = (r.top + r.bottom) / 2;
@@ -855,9 +861,11 @@
 
   function onHandleDrag(type, clientX, clientY) {
     // Offset upward so the finger doesn't cover the text being targeted.
-    // fastOnly=true skips the O(N) nearest-neighbour scan during continuous drag.
+    // Pass the current handle word index as nearHint so we only scan ±40 words —
+    // cheap enough for every touchmove, and handles whitespace gaps between words.
     const probeY = clientY - 44;
-    const idx = getWordIdxFromPoint(clientX, probeY, true);
+    const hint = type === "start" ? (highlightStart ?? -1) : (highlightEnd ?? -1);
+    const idx = getWordIdxFromPoint(clientX, probeY, false, hint);
     if (idx === null) return;
 
     if (type === "start") {

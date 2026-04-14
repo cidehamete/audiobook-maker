@@ -21,8 +21,7 @@
   --color-border:        #2a2a33;
   --color-text:          #e8e8f0;
   --color-text-muted:    #8888a0;
-  --color-accent:        #4fc3f7;     /* current-word highlight: teal-blue */
-  --color-accent-bg:     rgba(79, 195, 247, 0.18);
+  --color-accent:        #4fc3f7;     /* UI accent: spinner, buttons, active states */
   --color-amber:         #f5a623;     /* saved highlight: warm amber */
   --color-amber-bg:      rgba(245, 166, 35, 0.55);  /* bolder — visible outdoors */
   --color-amber-text:    #1a0e00;
@@ -225,6 +224,8 @@ body {
   -webkit-user-select: none;
   user-select: none;
   touch-action: manipulation;
+  /* Suppress iOS blue tap-flash on word spans */
+  -webkit-tap-highlight-color: transparent;
 }
 
 /* Immediate visual feedback when a long-press or double-tap is starting */
@@ -373,12 +374,6 @@ p.current-para {
   font-style: italic;
 }
 
-/* Don't apply current-word highlight color inside headings */
-.text-heading-1 .word.current-word,
-.text-heading-2 .word.current-word {
-  background: none;
-  color: inherit;
-}
 
 /* ---- Save highlight bar (floating above controls) ---- */
 
