@@ -237,11 +237,9 @@ body {
   background: var(--color-surface-2);
 }
 
-/* Currently spoken word — teal accent */
-.word.current-word {
-  background: var(--color-accent-bg);
-  color: var(--color-accent);
-  border-radius: 3px;
+/* Currently read paragraph — amber left bar, inset so it doesn't shift layout */
+p.current-para {
+  box-shadow: inset 3px 0 0 var(--color-amber);
 }
 
 /* Selection in progress — amber wash, text colour untouched so it stays

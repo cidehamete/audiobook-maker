@@ -27,7 +27,7 @@
 
   // Sentence-level highlighting
   let sentences = [];           // array of { startIndex, endIndex } into timestampData.words
-  let currentSentenceIndex = -1;
+  let currentPara = null;         // the <p> element currently being read
 
   // Progress auto-save
   let lastSavedPosition = null;
@@ -179,7 +179,7 @@
     audio.pause();
     audio.src = "";
     currentWordIndex = -1;
-    currentSentenceIndex = -1;
+    if (currentPara) { currentPara.classList.remove("current-para"); currentPara = null; }
     sentences = [];
     wordSpans = [];
     clearHighlightSelection();
@@ -443,49 +443,23 @@
   }
 
   function setCurrentWord(idx) {
-    // Clear previous word
-    if (currentWordIndex >= 0 && currentWordIndex < wordSpans.length) {
-      wordSpans[currentWordIndex].classList.remove("current-word");
-    }
-
     currentWordIndex = idx;
-
-    // Update sentence-level highlighting
-    if (idx >= 0 && sentences.length > 0) {
-      const sentIdx = sentences.findIndex(s => idx >= s.startIndex && idx <= s.endIndex);
-      if (sentIdx !== currentSentenceIndex) {
-        // Clear old sentence spans
-        if (currentSentenceIndex >= 0 && currentSentenceIndex < sentences.length) {
-          const old = sentences[currentSentenceIndex];
-          for (let i = old.startIndex; i <= old.endIndex && i < wordSpans.length; i++) {
-            wordSpans[i].classList.remove("current-sentence");
-          }
-        }
-        // Apply new sentence spans
-        currentSentenceIndex = sentIdx;
-        if (sentIdx >= 0) {
-          const s = sentences[sentIdx];
-          for (let i = s.startIndex; i <= s.endIndex && i < wordSpans.length; i++) {
-            wordSpans[i].classList.add("current-sentence");
-          }
-        }
-      }
-    } else if (idx < 0 && currentSentenceIndex >= 0) {
-      // Playback stopped — clear sentence highlight
-      if (currentSentenceIndex < sentences.length) {
-        const old = sentences[currentSentenceIndex];
-        for (let i = old.startIndex; i <= old.endIndex && i < wordSpans.length; i++) {
-          wordSpans[i].classList.remove("current-sentence");
-        }
-      }
-      currentSentenceIndex = -1;
-    }
 
     if (idx >= 0 && idx < wordSpans.length) {
       const span = wordSpans[idx];
-      span.classList.add("current-word");
-      // Smooth scroll to keep word in view
+
+      // Frame the current paragraph — move the border if we've crossed into a new <p>
+      const para = span.closest("p");
+      if (para !== currentPara) {
+        if (currentPara) currentPara.classList.remove("current-para");
+        currentPara = para;
+        if (currentPara) currentPara.classList.add("current-para");
+      }
+
+      // Scroll to keep the current word visible
       scrollWordIntoView(span);
+    } else if (idx < 0) {
+      if (currentPara) { currentPara.classList.remove("current-para"); currentPara = null; }
     }
   }
 
