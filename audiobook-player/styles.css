@@ -180,7 +180,9 @@ body {
 .text-area {
   flex: 1;
   overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
+  /* -webkit-overflow-scrolling: touch was deprecated in iOS 13 — momentum
+     scrolling is now the default for overflow:auto on all modern iOS/WebKit.
+     Keeping it can interfere with WKWebView's modern scroll compositor. */
   padding: 1.5rem 1.25rem 2rem;
   /* Prevent rubber-band bounce from interfering with scroll sync */
   overscroll-behavior: contain;
@@ -191,6 +193,11 @@ body {
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
+  /* CSS containment: layout/style changes inside don't affect the rest of the
+     page, letting Chrome skip recalculating the header and controls on every
+     word-highlight update. "paint" is intentionally omitted — it would create
+     a new stacking context that clips the fixed-position loupe/handles. */
+  contain: layout style;
 }
 
 .text-para {
@@ -242,8 +249,14 @@ body {
   100% { box-shadow: 0 0 0 8px rgba(245, 166, 35, 0);   }
 }
 
-.word:hover {
-  background: var(--color-surface-2);
+/* Only apply hover background on devices that actually have a mouse/stylus.
+   On touch screens this rule matches on every scroll/tap and repaints all
+   visible word spans — eliminating it on mobile removes thousands of needless
+   paint operations per scroll. */
+@media (hover: hover) and (pointer: fine) {
+  .word:hover {
+    background: var(--color-surface-2);
+  }
 }
 
 /* Currently read paragraph — amber left bar, inset so it doesn't shift layout */
@@ -305,6 +318,12 @@ p.current-para {
 
 .sel-handle {
   position: absolute;
+  /* Positioned entirely via transform:translate3d() in JS — left/top changes
+     force layout on iOS even for fixed/absolute elements. Anchoring at 0,0
+     means only the transform needs updating, which the compositor handles
+     without touching the layout engine. */
+  left: 0;
+  top: 0;
   width: 36px;
   height: 54px;           /* stem (18) + circle (36) */
   cursor: pointer;
@@ -314,6 +333,8 @@ p.current-para {
   padding: 10px;
   margin: -10px;
   box-sizing: content-box;
+  /* Promote to its own compositor layer — handles reposition every drag frame */
+  will-change: transform;
 }
 
 /* Word preview tooltip shown above the finger while dragging a handle */
@@ -346,6 +367,12 @@ p.current-para {
 /* ---- Magnifier loupe (shown during handle drag) ---- */
 #loupe {
   position: fixed;
+  /* Anchored at 0,0 — JS repositions via the CSS `translate` individual
+     transform property (loupeEl.style.translate = "Xpx Ypx"). Using the
+     individual property keeps positioning separate from the scale animation
+     below; they are composited independently by WebKit on iOS. */
+  left: 0;
+  top: 0;
   width: 130px;
   height: 130px;
   border-radius: 50%;
@@ -357,15 +384,18 @@ p.current-para {
   background: var(--color-bg);
   pointer-events: none;
   z-index: 200;
-  /* Appear / disappear animation */
+  /* Appear / disappear: animate only scale and opacity, not the translate.
+     CSS individual `scale` property is separate from `translate`, so the
+     transition never animates the position set by JS. */
   opacity: 0;
-  transform: scale(0.82);
-  transition: opacity 140ms ease, transform 140ms ease;
+  scale: 0.82;
+  transition: opacity 140ms ease, scale 140ms ease;
+  will-change: translate, scale, opacity;
 }
 
 #loupe.loupe--visible {
   opacity: 1;
-  transform: scale(1);
+  scale: 1;
 }
 
 /* Inner content — mirrors text-area typography and padding exactly */
@@ -398,6 +428,9 @@ p.current-para {
 /* Downward-pointing stem below the circle (like native iOS loupe) */
 #loupe-stem {
   position: fixed;
+  /* Anchored at 0,0 — repositioned via loupeStem.style.translate in JS */
+  left: 0;
+  top: 0;
   width: 0;
   height: 0;
   border-left:  8px solid transparent;
@@ -407,6 +440,7 @@ p.current-para {
   z-index: 199;
   opacity: 0;
   transition: opacity 140ms ease;
+  will-change: translate, opacity;
 }
 
 #loupe-stem.loupe--visible {

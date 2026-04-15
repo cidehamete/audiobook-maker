@@ -221,11 +221,14 @@
     // Apply saved highlights for this chapter
     applySavedHighlightsToDOM();
 
-    // Build word position cache and loupe content after layout settles
-    requestAnimationFrame(() => {
+    // Build word position cache and loupe content after layout settles.
+    // Double-rAF: the first frame schedules layout work, the second fires after
+    // the browser has actually committed the paint — critical on iOS where a
+    // single rAF can fire before WebKit has finished reflowing the new text.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
       buildWordPositionCache();
       buildLoupeContent();
-    });
+    }));
 
     // Load audio
     audio.src = chapter.audio_url;
@@ -509,18 +512,36 @@
   new ResizeObserver(() => {
     textAreaH = textArea.clientHeight;
     if (wordSpans.length > 0) {
-      buildWordPositionCache();
-      buildLoupeContent();
+      // Double-rAF: let the browser reflow word positions after the resize
+      // before we snapshot them into the cache.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        buildWordPositionCache();
+        buildLoupeContent();
+      }));
     }
   }).observe(textArea);
 
   // Reposition handles when the user scrolls while a selection is active.
   // Without this, fixed-position handles drift off the selected words on scroll.
+  // Gate through rAF so we don't reposition on every scrolled pixel.
+  let scrollHandleRafId = null;
   textArea.addEventListener("scroll", () => {
-    if (isSelecting) positionHandles();
+    if (!isSelecting) return;
+    if (!scrollHandleRafId) {
+      scrollHandleRafId = requestAnimationFrame(() => {
+        scrollHandleRafId = null;
+        positionHandles();
+      });
+    }
   }, { passive: true });
 
   function scrollWordIntoView(el) {
+    // Don't auto-scroll while the user is touching the screen — on iOS, a
+    // programmatic scrollTo() during an active touch gesture fights the native
+    // scroll momentum and causes visible jank. Selection mode and handle drag
+    // both set isSelecting / draggingHandle; either is enough to suppress.
+    if (isSelecting || draggingHandle !== null) return;
+
     const h = textAreaH || textArea.clientHeight;
     const scrollTop = textArea.scrollTop;
     const margin = h * 0.3;
@@ -891,12 +912,17 @@
     const lx = Math.max(LOUPE_R + 6,
                         Math.min(window.innerWidth - LOUPE_R - 6, clientX)) - LOUPE_R;
     const ly = Math.max(6, clientY - LOUPE_SIZE - 36);
-    loupeEl.style.left = lx + "px";
-    loupeEl.style.top  = ly + "px";
+
+    // Use CSS individual `translate` property (not the `transform` shorthand) so
+    // positional updates don't clobber the scale animation that .loupe--visible
+    // manages via `scale`. On iOS WebKit, individual transforms are composited
+    // independently — translate changes don't retrigger the scale transition.
+    loupeEl.style.translate = `${lx}px ${ly}px`;
 
     // Stem sits directly below the loupe circle, centred on finger X
-    loupeStem.style.left = (Math.max(14, Math.min(window.innerWidth - 14, clientX)) - 8) + "px";
-    loupeStem.style.top  = (ly + LOUPE_SIZE + 1) + "px";
+    const stemX = Math.max(14, Math.min(window.innerWidth - 14, clientX)) - 8;
+    const stemY = ly + LOUPE_SIZE + 1;
+    loupeStem.style.translate = `${stemX}px ${stemY}px`;
 
     // --- Pan/zoom inner content to centre on the current word ---
     // wordCX / wordCY are absolute positions within the scrollable content
@@ -1030,25 +1056,29 @@
     const idx = getWordIdxForDrag(clientX, probeY, hint);
     if (idx === null) return;
 
+    // DOM updates run synchronously here — the touch path already calls
+    // onHandleDrag from inside a requestAnimationFrame, so scheduling another
+    // rAF would add a full frame of unnecessary lag. The pointer-events path
+    // (desktop mouse/stylus) fires at display rate anyway.
+    let changed = false;
     if (type === "start") {
       const newStart = Math.min(idx, highlightEnd !== null ? highlightEnd : idx);
       if (newStart !== highlightStart) {
         highlightStart = newStart;
         selectionAnchor = highlightEnd; // pivot becomes the end
-        requestAnimationFrame(() => {
-          updateHighlightSelectionDOM();
-          positionHandles();
-        });
+        changed = true;
       }
     } else {
       const newEnd = Math.max(idx, highlightStart !== null ? highlightStart : idx);
       if (newEnd !== highlightEnd) {
         highlightEnd = newEnd;
-        requestAnimationFrame(() => {
-          updateHighlightSelectionDOM();
-          positionHandles();
-        });
+        changed = true;
       }
+    }
+
+    if (changed) {
+      updateHighlightSelectionDOM();
+      positionHandles();
     }
 
     // Update loupe — replaces the old word-preview pill
@@ -1067,6 +1097,11 @@
   /**
    * Position the two handles at the bottom-left of the first selected word
    * and the bottom-right of the last selected word.
+   *
+   * Uses transform:translate3d() instead of left/top so WebKit can move the
+   * handles on the GPU compositor thread without triggering a layout pass.
+   * On iOS, changing left/top on position:fixed elements forces layout even
+   * when the element is already promoted to its own layer.
    */
   function positionHandles() {
     if (highlightStart === null || highlightEnd === null) {
@@ -1079,27 +1114,18 @@
     const SIZE = 36;
 
     if (wordLeft && wordRight && wordBottom) {
-      // Use pre-cached positions — convert from container-relative back to
-      // viewport-relative by subtracting the scroll offset that was added at
-      // cache-build time and adding back the current scroll offset.
-      const scrollDelta = textArea.scrollTop -
-        (wordCY[highlightStart] - (wordBottom[highlightStart] - (wordBottom[highlightStart] - wordCY[highlightStart])));
-      // Simpler: cache stores coords as (viewport - taOrigin + scrollAtBuildTime).
-      // Viewport = cached + taOrigin - scrollAtBuild + scrollNow
-      // We don't store scrollAtBuild, but we can recompute viewport coords directly:
-      // viewportLeft = cached_left + cacheTALeft  (X is not scroll-affected)
+      // Cache stores coords as (viewport - taOrigin + scrollAtBuildTime).
+      // viewportLeft   = cached_left   + cacheTALeft  (X is scroll-invariant)
       // viewportBottom = cached_bottom + cacheTATop - textArea.scrollTop
       const fLeft   = wordLeft[highlightStart]   + cacheTALeft;
       const fBottom = wordBottom[highlightStart]  + cacheTATop  - textArea.scrollTop;
       const lRight  = wordRight[highlightEnd]     + cacheTALeft;
       const lBottom = wordBottom[highlightEnd]    + cacheTATop  - textArea.scrollTop;
 
-      startHandle.el.style.left = fLeft + "px";
-      startHandle.el.style.top  = (fBottom - STEM) + "px";
+      startHandle.el.style.transform = `translate3d(${fLeft}px,${fBottom - STEM}px,0)`;
       startHandle.el.hidden = false;
 
-      endHandle.el.style.left = (lRight - SIZE) + "px";
-      endHandle.el.style.top  = (lBottom - STEM) + "px";
+      endHandle.el.style.transform = `translate3d(${lRight - SIZE}px,${lBottom - STEM}px,0)`;
       endHandle.el.hidden = false;
     } else {
       // Fallback to live rects if cache not yet built
@@ -1108,11 +1134,9 @@
       if (!firstSpan || !lastSpan) return;
       const fr = firstSpan.getBoundingClientRect();
       const lr = lastSpan.getBoundingClientRect();
-      startHandle.el.style.left = fr.left + "px";
-      startHandle.el.style.top  = (fr.bottom - STEM) + "px";
+      startHandle.el.style.transform = `translate3d(${fr.left}px,${fr.bottom - STEM}px,0)`;
       startHandle.el.hidden = false;
-      endHandle.el.style.left = (lr.right - SIZE) + "px";
-      endHandle.el.style.top  = (lr.bottom - STEM) + "px";
+      endHandle.el.style.transform = `translate3d(${lr.right - SIZE}px,${lr.bottom - STEM}px,0)`;
       endHandle.el.hidden = false;
     }
   }
@@ -1271,7 +1295,12 @@
     // Drag within the text area extends the selection from the anchor
     e.preventDefault();
     const touch = e.touches[0];
-    const idx = getWordIdxFromPoint(touch.clientX, touch.clientY);
+    // Prefer the zero-DOM-cost cache lookup; fall back to hit-testing only when
+    // the cache hasn't been built yet (first render, before rAF settles).
+    const hint = highlightEnd !== null ? highlightEnd : (selectionAnchor ?? -1);
+    const idx = wordCX
+      ? getWordIdxForDrag(touch.clientX, touch.clientY, hint)
+      : getWordIdxFromPoint(touch.clientX, touch.clientY, true /* fastOnly */);
     if (idx === null) return;
 
     selectionDragged = true;
@@ -1365,6 +1394,10 @@
   let mouseDown = false;
   let mouseDragAnchor = null;
   let isMouseDragging = false;
+  // rAF handle for mousemove batching — prevents layout work faster than display rate
+  let mouseRafId = null;
+  let mousePendingX = 0;
+  let mousePendingY = 0;
 
   textArea.addEventListener("mousedown", (e) => {
     const idx = getWordIdxFromPoint(e.clientX, e.clientY);
@@ -1383,18 +1416,28 @@
 
   document.addEventListener("mousemove", (e) => {
     if (!mouseDown || mouseDragAnchor === null) return;
-    const idx = getWordIdxFromPoint(e.clientX, e.clientY);
-    if (idx === null || idx === highlightEnd) return;
-    if (idx !== mouseDragAnchor) isMouseDragging = true;
-    highlightStart = Math.min(mouseDragAnchor, idx);
-    highlightEnd   = Math.max(mouseDragAnchor, idx);
-    updateHighlightSelectionDOM();
-    positionHandles();
+    // Capture latest coords; process at most once per animation frame
+    mousePendingX = e.clientX;
+    mousePendingY = e.clientY;
+    if (!mouseRafId) {
+      mouseRafId = requestAnimationFrame(() => {
+        mouseRafId = null;
+        const idx = getWordIdxFromPoint(mousePendingX, mousePendingY);
+        if (idx === null || idx === highlightEnd) return;
+        if (idx !== mouseDragAnchor) isMouseDragging = true;
+        highlightStart = Math.min(mouseDragAnchor, idx);
+        highlightEnd   = Math.max(mouseDragAnchor, idx);
+        updateHighlightSelectionDOM();
+        positionHandles();
+      });
+    }
   });
 
   document.addEventListener("mouseup", () => {
     if (!mouseDown) return;
     mouseDown = false;
+    // Cancel any pending rAF so it doesn't fire after mouseup
+    if (mouseRafId) { cancelAnimationFrame(mouseRafId); mouseRafId = null; }
     if (isMouseDragging && highlightStart !== highlightEnd) {
       pendingHighlight = { start: highlightStart, end: highlightEnd };
       saveHighlightBar.hidden = false;
@@ -1512,16 +1555,13 @@
 
     savedHighlights.push(highlight);
     persistHighlights();
-    console.log("[Highlights] Saved:", highlight, "| Total saved:", savedHighlights.length);
 
-    // Apply amber class to the selected words
-    wordSpans.forEach((span, idx) => {
-      if (idx >= start && idx <= end) {
-        span.classList.remove("selecting");
-        span.classList.add("saved-highlight");
-        span.dataset.highlightId = highlight.id;
-      }
-    });
+    // Apply amber class only to the selected range — O(selection size), not O(total words)
+    for (let i = start; i <= end; i++) {
+      wordSpans[i].classList.remove("selecting");
+      wordSpans[i].classList.add("saved-highlight");
+      wordSpans[i].dataset.highlightId = highlight.id;
+    }
 
     clearHighlightSelection();
   }
@@ -1598,10 +1638,7 @@
     const relevant = savedHighlights.filter(
       (h) => h.book_slug === manifest.slug && h.chapter_index === chapter.index && !h.deleted_at
     );
-    console.log("[Highlights] Applying", relevant.length, "highlight(s) to DOM for chapter", chapter.index, "| wordSpans.length:", wordSpans.length);
-
     relevant.forEach((h) => {
-      console.log("[Highlights] Applying highlight id:", h.id, "words", h.word_start, "→", h.word_end);
       for (let i = h.word_start; i <= h.word_end && i < wordSpans.length; i++) {
         wordSpans[i].classList.add("saved-highlight");
         wordSpans[i].dataset.highlightId = h.id;
@@ -1788,7 +1825,6 @@
     try {
       const raw = localStorage.getItem("audiobook-highlights");
       savedHighlights = raw ? JSON.parse(raw) : [];
-      console.log("[Highlights] Loaded from localStorage:", savedHighlights.length, "highlights", savedHighlights);
     } catch (e) {
       console.warn("[Highlights] Could not load highlights:", e);
       savedHighlights = [];
@@ -1798,7 +1834,6 @@
   function persistHighlights() {
     try {
       localStorage.setItem("audiobook-highlights", JSON.stringify(savedHighlights));
-      console.log("[Highlights] Persisted to localStorage:", savedHighlights.length, "highlights");
     } catch (e) {
       console.warn("[Highlights] Could not persist highlights:", e);
     }
