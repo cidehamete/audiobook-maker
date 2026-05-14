@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f0f11" />
+  <title>Audiobook Player</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- Loading overlay -->
+  <div class="loading-overlay" id="loading-overlay" aria-live="polite">
+    <div class="loading-spinner"></div>
+    <p class="loading-text" id="loading-text">Loading audiobook…</p>
+  </div>
+
+  <!-- Error overlay -->
+  <div class="error-overlay" id="error-overlay" hidden>
+    <div class="error-content">
+      <p class="error-icon">⚠️</p>
+      <p class="error-message" id="error-message">Something went wrong.</p>
+    </div>
+  </div>
+
+  <!-- Shared overlay backdrop (used for both drawers) -->
+  <div class="drawer-overlay" id="drawer-overlay" hidden></div>
+  <nav class="drawer" id="chapter-drawer" aria-label="Chapters" hidden>
+    <div class="drawer__header">
+      <h2 class="drawer__title">Chapters</h2>
+      <button class="icon-btn" id="close-drawer-btn" aria-label="Close chapter list">✕</button>
+    </div>
+    <ol class="chapter-list" id="chapter-list" role="list"></ol>
+  </nav>
+
+  <!-- Highlights panel (slides in from right) -->
+  <div class="highlights-panel" id="highlights-panel" aria-label="Saved highlights" hidden>
+    <div class="drawer__header">
+      <h2 class="drawer__title">Highlights</h2>
+      <button class="btn btn--export" id="export-highlights-btn" aria-label="Export highlights">Export .docx</button>
+      <button class="icon-btn" id="close-highlights-btn" aria-label="Close highlights">✕</button>
+    </div>
+    <div class="highlights-list" id="highlights-list"></div>
+  </div>
+
+  <!-- Main app layout -->
+  <div class="player-layout" id="player-layout">
+
+    <!-- Header -->
+    <header class="player-header" id="player-header">
+      <button class="icon-btn" id="open-drawer-btn" aria-label="Open chapter list">☰</button>
+      <h1 class="book-title" id="book-title">Loading…</h1>
+      <button class="icon-btn" id="open-highlights-btn" aria-label="Open highlights">🔖</button>
+    </header>
+
+    <!-- Chapter title bar -->
+    <div class="chapter-title-bar" id="chapter-title-bar">
+      <span class="chapter-title-text" id="chapter-title-text"></span>
+    </div>
+
+    <!-- Text area -->
+    <main class="text-area" id="text-area" role="main" aria-live="polite" aria-label="Book text">
+      <!-- Chapter text rendered here as word spans -->
+    </main>
+
+    <!-- Resume toast -->
+    <div class="resume-toast" id="resume-toast" hidden></div>
+
+    <!-- Floating save / copy / cancel bar -->
+    <div class="save-highlight-bar" id="save-highlight-bar" hidden>
+      <button class="btn btn--amber" id="save-highlight-btn">Save</button>
+      <button class="btn btn--ghost-light" id="copy-highlight-btn">Copy</button>
+      <button class="btn btn--ghost-light" id="cancel-highlight-btn">Cancel</button>
+    </div>
+
+    <!-- Controls bar -->
+    <footer class="controls-bar" id="controls-bar">
+      <div class="controls-top">
+        <button class="icon-btn control-btn" id="prev-chapter-btn" aria-label="Previous chapter">⏮</button>
+        <button class="icon-btn control-btn control-btn--play" id="play-pause-btn" aria-label="Play">▶</button>
+        <button class="icon-btn control-btn" id="next-chapter-btn" aria-label="Next chapter">⏭</button>
+
+        <div class="speed-controls" role="group" aria-label="Playback speed">
+          <button class="speed-btn" data-speed="0.75">0.75×</button>
+          <button class="speed-btn speed-btn--active" data-speed="1">1×</button>
+          <button class="speed-btn" data-speed="1.25">1.25×</button>
+          <button class="speed-btn" data-speed="1.5">1.5×</button>
+          <button class="speed-btn" data-speed="2">2×</button>
+        </div>
+      </div>
+
+      <div class="controls-scrubber">
+        <span class="time-display" id="time-current">0:00</span>
+        <input
+          class="scrubber"
+          id="scrubber"
+          type="range"
+          min="0"
+          max="100"
+          value="0"
+          step="0.1"
+          aria-label="Seek"
+        />
+        <span class="time-display" id="time-total">0:00</span>
+      </div>
+    </footer>
+
+  </div>
+
+  <!-- Hidden audio element -->
+  <audio id="audio-player" preload="metadata"></audio>
+
+  <script>
+    // Global error catcher — shows the real error on screen instead of the default message
+    function _showDiagError(msg) {
+      var el = document.getElementById('error-message');
+      var overlay = document.getElementById('error-overlay');
+      var loading = document.getElementById('loading-overlay');
+      if (el) el.textContent = msg;
+      if (overlay) overlay.removeAttribute('hidden');
+      if (loading) loading.setAttribute('hidden', '');
+    }
+    window.onerror = function(msg, src, line) {
+      _showDiagError('JS error: ' + msg + ' (line ' + line + ')');
+      return true;
+    };
+    window.addEventListener('unhandledrejection', function(e) {
+      _showDiagError('Unhandled error: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason)));
+    });
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@9/marked.min.js"></script>
+  <script src="docx.umd.js"></script>
+  <script src="player.js?v=10"></script>
+</body>
+</html>

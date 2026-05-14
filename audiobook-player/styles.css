@@ -1,0 +1,928 @@
+/* ============================================================
+   Audiobook Player — styles.css
+   Mobile-first, optimized for iPhone Safari
+   ============================================================ */
+
+/* ---- Reset & base ---- */
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+/* Ensure [hidden] always wins over display rules in this stylesheet */
+[hidden] { display: none !important; }
+
+:root {
+  --color-bg:            #0f0f11;
+  --color-surface:       #1a1a1f;
+  --color-surface-2:     #222228;
+  --color-border:        #2a2a33;
+  --color-text:          #e8e8f0;
+  --color-text-muted:    #8888a0;
+  --color-accent:        #4fc3f7;     /* UI accent: spinner, buttons, active states */
+  --color-amber:         #f5a623;     /* saved highlight: warm amber */
+  --color-amber-bg:      rgba(245, 166, 35, 0.55);  /* bolder — visible outdoors */
+  --color-amber-text:    #1a0e00;
+  --color-select-bg:     rgba(245, 166, 35, 0.50);  /* selection-in-progress */
+
+  --header-height:       56px;
+  --chapter-bar-height:  36px;
+  --controls-height:     104px;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-reading: Georgia, "Times New Roman", serif;
+
+  --transition: 160ms ease;
+  --drawer-width: min(280px, 80vw);
+}
+
+html {
+  font-size: 16px;
+  -webkit-text-size-adjust: 100%;
+  height: 100%;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  height: 100%;
+  overflow: hidden;
+  /* Safe area insets for iPhone notch / home indicator */
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* ---- Loading overlay ---- */
+
+.loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  background: var(--color-bg);
+}
+
+.loading-spinner {
+  width: 36px;
+  height: 36px;
+  border: 3px solid var(--color-border);
+  border-top-color: var(--color-accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.loading-text {
+  color: var(--color-text-muted);
+  font-size: 0.9rem;
+}
+
+/* ---- Error overlay ---- */
+
+.error-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+  background: var(--color-bg);
+}
+
+.error-content {
+  text-align: center;
+  max-width: 360px;
+}
+
+.error-icon {
+  font-size: 2.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.error-message {
+  color: var(--color-text-muted);
+  line-height: 1.5;
+}
+
+/* ---- Player layout (fixed full-screen) ---- */
+
+.player-layout {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  position: fixed;
+  inset: 0;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* ---- Header ---- */
+
+.player-header {
+  height: var(--header-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 0.5rem;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+
+.book-title {
+  flex: 1;
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+}
+
+/* ---- Chapter title bar ---- */
+
+.chapter-title-bar {
+  height: var(--chapter-bar-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 1rem;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.chapter-title-text {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+/* ---- Text area ---- */
+
+.text-area {
+  flex: 1;
+  overflow-y: auto;
+  /* -webkit-overflow-scrolling: touch was deprecated in iOS 13 — momentum
+     scrolling is now the default for overflow:auto on all modern iOS/WebKit.
+     Keeping it can interfere with WKWebView's modern scroll compositor. */
+  padding: 1.5rem 1.25rem 2rem;
+  /* Prevent rubber-band bounce from interfering with scroll sync */
+  overscroll-behavior: contain;
+  /* Prevent iOS from treating any long-press as text selection or showing
+     the system callout bubble — this stops iOS from firing touchcancel and
+     hijacking our long-press timer. Must be on the container, not just .word,
+     because <p>, <em>, <strong> children would otherwise still be selectable. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  /* CSS containment: layout/style changes inside don't affect the rest of the
+     page, letting Chrome skip recalculating the header and controls on every
+     word-highlight update. "paint" is intentionally omitted — it would create
+     a new stacking context that clips the fixed-position loupe/handles. */
+  contain: layout style;
+}
+
+.text-para {
+  font-family: var(--font-reading);
+  font-size: 1.15rem;
+  line-height: 1.9;
+  color: var(--color-text);
+  margin-bottom: 1.4rem;
+  /* Allow word-level wrapping */
+  word-break: break-word;
+  hyphens: auto;
+}
+
+/* Wider screens: slightly larger type */
+@media (min-width: 600px) {
+  .text-para {
+    font-size: 1.2rem;
+  }
+  .text-area {
+    max-width: 680px;
+    margin: 0 auto;
+    padding: 2rem 2rem 3rem;
+  }
+}
+
+.word {
+  cursor: pointer;
+  border-radius: 3px;
+  /* No transition — avoids repaint on all 3000+ spans when selection changes */
+  /* Prevent iOS long-press text selection when tapping to highlight */
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+  /* Suppress iOS blue tap-flash on word spans */
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Immediate visual feedback when a long-press is building.
+   The ripple animation plays over 250ms — matching LONG_PRESS_MS —
+   so it completes right as selection mode activates. */
+.word--pressing {
+  background: rgba(245, 166, 35, 0.45) !important;
+  border-radius: 3px;
+  animation: long-press-ripple 250ms ease-out forwards;
+}
+
+@keyframes long-press-ripple {
+  0%   { box-shadow: 0 0 0 0   rgba(245, 166, 35, 0.7); }
+  100% { box-shadow: 0 0 0 8px rgba(245, 166, 35, 0);   }
+}
+
+/* Only apply hover background on devices that actually have a mouse/stylus.
+   On touch screens this rule matches on every scroll/tap and repaints all
+   visible word spans — eliminating it on mobile removes thousands of needless
+   paint operations per scroll. */
+@media (hover: hover) and (pointer: fine) {
+  .word:hover {
+    background: var(--color-surface-2);
+  }
+}
+
+/* Currently read paragraph — amber left bar, inset so it doesn't shift layout */
+p.current-para {
+  box-shadow: inset 3px 0 0 var(--color-amber);
+}
+
+/* Selection in progress — amber wash, text colour untouched so it stays
+   readable in both light and dark mode */
+.word.selecting {
+  background: var(--color-select-bg);
+  border-radius: 2px;
+  /* Slight horizontal bleed so adjacent words look like a continuous bar */
+  margin: 0 -1px;
+  padding: 0 1px;
+}
+
+/* Saved highlight — brighter amber bar, same principle: don't override text */
+.word.saved-highlight {
+  background: var(--color-amber-bg);
+  border-radius: 2px;
+  cursor: pointer;
+  margin: 0 -1px;
+  padding: 0 1px;
+}
+
+
+/* ---- Resume position toast ---- */
+.resume-toast {
+  position: fixed;
+  bottom: calc(var(--controls-height, 100px) + 12px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--color-surface-2, #2a2a3a);
+  color: var(--color-text);
+  font-size: 0.82rem;
+  padding: 0.45rem 1.1rem;
+  border-radius: 20px;
+  border: 1px solid rgba(255,255,255,0.1);
+  z-index: 50;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.4s ease;
+  box-shadow: 0 2px 12px rgba(0,0,0,0.4);
+}
+.resume-toast.fade-out {
+  opacity: 0;
+}
+
+/* ---- iOS-style selection handles ---- */
+
+#handle-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;  /* pass-through by default */
+  z-index: 45;
+}
+
+.sel-handle {
+  position: absolute;
+  /* Positioned entirely via transform:translate3d() in JS — left/top changes
+     force layout on iOS even for fixed/absolute elements. Anchoring at 0,0
+     means only the transform needs updating, which the compositor handles
+     without touching the layout engine. */
+  left: 0;
+  top: 0;
+  width: 36px;
+  height: 54px;           /* stem (18) + circle (36) */
+  cursor: pointer;
+  pointer-events: auto;  /* handles ARE interactive */
+  touch-action: none;    /* let pointer events handle everything */
+  /* Oversized hit area via padding — minimum 44px touch target (Apple HIG) */
+  padding: 10px;
+  margin: -10px;
+  box-sizing: content-box;
+  /* Promote to its own compositor layer — handles reposition every drag frame */
+  will-change: transform;
+}
+
+/* Word preview tooltip shown above the finger while dragging a handle */
+#word-preview {
+  position: fixed;
+  background: var(--color-amber);
+  color: var(--color-amber-text);
+  font-family: var(--font-reading);
+  font-size: 0.9rem;
+  font-weight: 600;
+  padding: 0.3rem 0.75rem;
+  border-radius: 20px;
+  pointer-events: none;
+  z-index: 60;
+  white-space: nowrap;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 12px rgba(0,0,0,0.5);
+  transform: translateY(0);
+  /* Small upward animation when it appears */
+  animation: previewPop 120ms ease;
+}
+
+@keyframes previewPop {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ---- Magnifier loupe (shown during handle drag) ---- */
+#loupe {
+  position: fixed;
+  /* Anchored at 0,0 — JS repositions via the CSS `translate` individual
+     transform property (loupeEl.style.translate = "Xpx Ypx"). Using the
+     individual property keeps positioning separate from the scale animation
+     below; they are composited independently by WebKit on iOS. */
+  left: 0;
+  top: 0;
+  width: 130px;
+  height: 130px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2.5px solid var(--color-amber);
+  /* Subtle glass highlight at top */
+  box-shadow: 0 4px 24px rgba(0,0,0,0.7),
+              inset 0 1px 0 rgba(255,255,255,0.10);
+  background: var(--color-bg);
+  pointer-events: none;
+  z-index: 200;
+  /* Appear / disappear: animate only scale and opacity, not the translate.
+     CSS individual `scale` property is separate from `translate`, so the
+     transition never animates the position set by JS. */
+  opacity: 0;
+  scale: 0.82;
+  transition: opacity 140ms ease, scale 140ms ease;
+  will-change: translate, scale, opacity;
+}
+
+#loupe.loupe--visible {
+  opacity: 1;
+  scale: 1;
+}
+
+/* Inner content — mirrors text-area typography and padding exactly */
+#loupe-inner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  /* Match .text-area padding so word positions align with the cache */
+  padding: 1.5rem 1.25rem 2rem;
+  pointer-events: none;
+  /* Suppress transitions inside the loupe — we reposition every frame */
+  transition: none !important;
+}
+
+/* Thin crosshair at loupe centre — marks exactly where the handle will land */
+#loupe::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 14px;
+  height: 1.5px;
+  background: var(--color-amber);
+  opacity: 0.6;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+/* Downward-pointing stem below the circle (like native iOS loupe) */
+#loupe-stem {
+  position: fixed;
+  /* Anchored at 0,0 — repositioned via loupeStem.style.translate in JS */
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  border-left:  8px solid transparent;
+  border-right: 8px solid transparent;
+  border-top:   10px solid var(--color-amber);
+  pointer-events: none;
+  z-index: 199;
+  opacity: 0;
+  transition: opacity 140ms ease;
+  will-change: translate, opacity;
+}
+
+#loupe-stem.loupe--visible {
+  opacity: 1;
+}
+
+.no-text {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+/* ---- Markdown-rendered elements ---- */
+
+.text-heading-1 {
+  font-family: var(--font-reading);
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--color-text);
+  line-height: 1.3;
+  margin: 1.75rem 0 0.6rem;
+}
+
+.text-heading-2 {
+  font-family: var(--font-reading);
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--color-text);
+  line-height: 1.3;
+  margin: 1.4rem 0 0.5rem;
+}
+
+.text-hr {
+  border: none;
+  border-top: 1px solid var(--color-border);
+  margin: 1.75rem 0;
+}
+
+.text-blockquote {
+  border-left: 3px solid var(--color-border);
+  padding-left: 1rem;
+  margin: 1rem 0;
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+
+/* ---- Save highlight bar (floating above controls) ---- */
+
+.save-highlight-bar {
+  position: fixed;
+  bottom: calc(var(--controls-height) + 0.75rem + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 0.4rem;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  border-radius: 100px;
+  padding: 0.4rem 0.6rem;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.6);
+  z-index: 50;
+  white-space: nowrap;
+}
+
+/* Export button in highlights panel header */
+.btn--export {
+  background: none;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  padding: 0.2rem 0.6rem;
+  border-radius: 6px;
+  cursor: pointer;
+  min-height: 32px;
+  touch-action: manipulation;
+  transition: color var(--transition), border-color var(--transition);
+}
+.btn--export:hover {
+  color: var(--color-text);
+  border-color: var(--color-text-muted);
+}
+
+/* Copy button — small ghost style, same as delete */
+.btn--copy-sm {
+  background: none;
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border);
+  font-size: 0.75rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 5px;
+  min-height: 32px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: color var(--transition), border-color var(--transition);
+}
+.btn--copy-sm:hover {
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+}
+.btn--copy-sm.copied {
+  color: #4caf82;
+  border-color: #4caf82;
+}
+
+/* ---- Controls bar ---- */
+
+.controls-bar {
+  flex-shrink: 0;
+  height: var(--controls-height);
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  padding: 0.4rem 0.75rem 0.25rem;
+  gap: 0.25rem;
+}
+
+.controls-top {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.controls-scrubber {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* ---- Icon buttons ---- */
+
+.icon-btn {
+  background: none;
+  border: none;
+  color: var(--color-text-muted);
+  font-size: 1.15rem;
+  /* 44pt minimum touch target for iOS */
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color var(--transition), background var(--transition);
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.icon-btn:hover,
+.icon-btn:active {
+  color: var(--color-text);
+  background: var(--color-surface-2);
+}
+
+.control-btn {
+  font-size: 1.05rem;
+}
+
+.control-btn--play {
+  font-size: 1.4rem;
+  width: 52px;
+  height: 52px;
+  background: var(--color-accent);
+  color: #000;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.control-btn--play:hover {
+  background: var(--color-accent);
+  opacity: 0.85;
+  color: #000;
+}
+
+/* ---- Speed buttons ---- */
+
+.speed-controls {
+  display: flex;
+  gap: 0.25rem;
+  margin-left: auto;
+}
+
+.speed-btn {
+  background: none;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  /* Minimum 44pt tall touch target */
+  min-height: 44px;
+  padding: 0 0.5rem;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition), border-color var(--transition);
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.speed-btn:hover {
+  color: var(--color-text);
+  border-color: var(--color-text-muted);
+}
+
+.speed-btn--active {
+  background: var(--color-accent);
+  color: #000;
+  border-color: var(--color-accent);
+}
+
+/* ---- Scrubber / range input ---- */
+
+.scrubber {
+  flex: 1;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  background: var(--color-border);
+  border-radius: 2px;
+  cursor: pointer;
+  outline: none;
+}
+
+.scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  cursor: pointer;
+  box-shadow: 0 0 0 3px rgba(79, 195, 247, 0.25);
+}
+
+.scrubber::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  cursor: pointer;
+  border: none;
+}
+
+.time-display {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 36px;
+  flex-shrink: 0;
+}
+#time-total {
+  text-align: right;
+}
+
+/* ---- Drawer overlay ---- */
+
+.drawer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+/* ---- Chapter drawer ---- */
+
+.drawer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: var(--drawer-width);
+  z-index: 100;
+  background: var(--color-surface);
+  border-right: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  overflow: hidden;
+  animation: slideInLeft 0.2s ease;
+}
+
+@keyframes slideInLeft {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(0); }
+}
+
+/* ---- Highlights panel ---- */
+
+.highlights-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--drawer-width);
+  z-index: 100;
+  background: var(--color-surface);
+  border-left: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  overflow: hidden;
+  animation: slideInRight 0.2s ease;
+}
+
+@keyframes slideInRight {
+  from { transform: translateX(100%); }
+  to   { transform: translateX(0); }
+}
+
+/* ---- Shared drawer header ---- */
+
+.drawer__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.85rem 1rem;
+  border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
+
+.drawer__title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--color-text-muted);
+}
+
+/* ---- Chapter list ---- */
+
+.chapter-list {
+  list-style: none;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  flex: 1;
+  padding: 0.5rem 0;
+}
+
+.chapter-item {
+  padding: 0.75rem 1rem;
+  font-size: 0.9rem;
+  color: var(--color-text);
+  cursor: pointer;
+  line-height: 1.4;
+  transition: background var(--transition);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chapter-item:hover,
+.chapter-item:active {
+  background: var(--color-surface-2);
+}
+
+.chapter-item--active {
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+/* ---- Highlights list ---- */
+
+.highlights-list {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  flex: 1;
+  padding: 0.75rem;
+}
+
+.no-highlights {
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
+  line-height: 1.6;
+  padding: 0.5rem;
+}
+
+.highlight-item {
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.highlight-item__chapter {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--color-text-muted);
+  margin-bottom: 0.35rem;
+}
+
+.highlight-item__text {
+  font-family: var(--font-reading);
+  font-size: 0.88rem;
+  color: var(--color-amber);
+  background: var(--color-amber-bg);
+  border-left: 3px solid var(--color-amber);
+  padding: 0.4rem 0.6rem;
+  border-radius: 0 4px 4px 0;
+  margin: 0 0 0.5rem;
+  cursor: pointer;
+  line-height: 1.5;
+  quotes: none;
+  display: block;
+}
+
+.highlight-item__text:hover {
+  opacity: 0.85;
+}
+
+.highlight-item__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.highlight-item__date {
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
+}
+
+/* ---- Buttons (shared) ---- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.55rem 1rem;
+  border: none;
+  border-radius: 100px;
+  font-family: var(--font-sans);
+  font-size: 0.9rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity var(--transition), background var(--transition);
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  white-space: nowrap;
+  /* Comfortable height for thumbs */
+  min-height: 44px;
+}
+
+.btn--amber {
+  background: var(--color-amber);
+  color: #000;
+}
+.btn--amber:hover { opacity: 0.9; }
+
+.btn--ghost-light {
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border);
+}
+.btn--ghost-light:hover {
+  color: var(--color-text);
+}
+
+.btn--ghost-sm {
+  background: none;
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border);
+  font-size: 0.75rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 5px;
+  min-height: 32px;
+  touch-action: manipulation;
+}
+.btn--ghost-sm:hover {
+  color: #e05c5c;
+  border-color: #e05c5c;
+}
+.btn--delete-confirm {
+  color: #e05c5c;
+  border-color: #e05c5c;
+  background: rgba(224, 92, 92, 0.1);
+}
+
+/* ---- Focus rings ---- */
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}

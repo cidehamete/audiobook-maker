@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Audiobook Maker</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <h1 class="header__title">Audiobook Maker</h1>
+      <p class="header__subtitle">Drop a document, pick a voice, generate.</p>
+    </header>
+
+    <main class="main" id="main-content">
+
+      <!-- Step 1: File upload -->
+      <section class="section" id="section-upload">
+        <h2 class="section__heading">1. Choose a Document</h2>
+
+        <div
+          class="drop-zone"
+          id="drop-zone"
+          role="button"
+          tabindex="0"
+          aria-label="Drop your document here or click to browse"
+        >
+          <div class="drop-zone__icon" aria-hidden="true">📄</div>
+          <p class="drop-zone__text">Drag &amp; drop your file here</p>
+          <p class="drop-zone__hint">EPUB, PDF, DOCX, or TXT</p>
+          <button class="btn btn--outline" id="browse-btn" type="button">Browse files</button>
+          <input
+            type="file"
+            id="file-input"
+            accept=".epub,.pdf,.docx,.txt"
+            hidden
+          />
+        </div>
+
+        <div class="selected-file" id="selected-file" hidden>
+          <span class="selected-file__icon" aria-hidden="true">✓</span>
+          <span class="selected-file__name" id="selected-file-name"></span>
+          <button class="btn btn--ghost btn--sm" id="clear-file-btn" type="button" aria-label="Remove file">✕</button>
+        </div>
+      </section>
+
+      <!-- Step 2: Voice selection -->
+      <section class="section" id="section-voices">
+        <h2 class="section__heading">2. Choose a Voice</h2>
+        <div class="voice-grid" id="voice-grid" role="radiogroup" aria-label="Voice selection">
+          <!-- Populated by JS -->
+          <p class="loading-text">Loading voices…</p>
+        </div>
+      </section>
+
+      <!-- Step 3: Generate -->
+      <section class="section" id="section-generate">
+        <button
+          class="btn btn--primary btn--lg"
+          id="generate-btn"
+          type="button"
+          disabled
+        >
+          Generate Audiobook
+        </button>
+      </section>
+
+      <!-- Status panel -->
+      <section class="section status-panel" id="status-panel" hidden>
+        <div class="status-panel__header">
+          <h2 class="section__heading">Progress</h2>
+          <span class="status-badge" id="status-badge">Running…</span>
+        </div>
+        <div class="log-box" id="log-box" role="log" aria-live="polite" aria-label="Generation log"></div>
+        <div class="player-link-wrap" id="player-link-wrap" hidden>
+          <p class="player-link-label">Your audiobook is ready!</p>
+          <a class="btn btn--primary btn--lg player-link" id="player-link" href="#" target="_blank" rel="noopener">
+            Open Player ↗
+          </a>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

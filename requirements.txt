@@ -1,0 +1,18 @@
+fastapi
+uvicorn[standard]
+kokoro>=0.9.4
+soundfile
+torch
+pydub
+ebooklib
+pymupdf
+python-docx
+boto3
+python-dotenv
+python-multipart
+beautifulsoup4
+lxml
+numpy
+nltk
+# Optional: install to enable cloud GPU generation via Modal
+# modal
