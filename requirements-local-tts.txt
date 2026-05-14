@@ -1,0 +1,5 @@
+# Local TTS dependencies — only needed if running generation locally (not via Modal)
+# Install with: pip install -r requirements-local-tts.txt
+kokoro>=0.9.4
+soundfile
+torch

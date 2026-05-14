@@ -1,8 +1,6 @@
+# Core dependencies — required to run the app
 fastapi
 uvicorn[standard]
-kokoro>=0.9.4
-soundfile
-torch
 pydub
 ebooklib
 pymupdf
@@ -14,5 +12,3 @@ beautifulsoup4
 lxml
 numpy
 nltk
-# Optional: install to enable cloud GPU generation via Modal
-# modal
