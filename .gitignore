@@ -26,3 +26,4 @@ voices/samples/
 .idea/
 *.swp
 *.swo
+.venv/
