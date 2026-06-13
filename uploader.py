@@ -20,17 +20,29 @@ logger = logging.getLogger(__name__)
 
 CONTENT_TYPES = {
     ".mp3": "audio/mpeg",
-    ".json": "application/json",
+    ".json": "application/json; charset=utf-8",
     ".wav": "audio/wav",
     ".html": "text/html",
     ".css": "text/css",
     ".js": "application/javascript",
 }
 
+IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
+MANIFEST_CACHE_CONTROL = "public, max-age=300"
+
 
 def _get_content_type(path: str) -> str:
     suffix = Path(path).suffix.lower()
     return CONTENT_TYPES.get(suffix, "application/octet-stream")
+
+
+def _get_cache_control(path: str) -> str:
+    path_obj = Path(path)
+    if path_obj.name == "manifest.json":
+        return MANIFEST_CACHE_CONTROL
+    if path_obj.suffix.lower() in {".mp3", ".json", ".wav", ".html", ".css", ".js"}:
+        return IMMUTABLE_CACHE_CONTROL
+    return "public, max-age=3600"
 
 
 def _require_env(name: str) -> str:
@@ -109,6 +121,7 @@ def upload_audiobook(
         r2_key = f"{slug}/{relative}".replace("\\", "/")
 
         content_type = _get_content_type(str(file_path))
+        cache_control = _get_cache_control(str(relative))
         file_size = file_path.stat().st_size
 
         log(f"  [{i}/{len(files_to_upload)}] Uploading {r2_key} ({file_size:,} bytes)")
@@ -120,6 +133,7 @@ def upload_audiobook(
                     Key=r2_key,
                     Body=f,
                     ContentType=content_type,
+                    CacheControl=cache_control,
                 )
         except ClientError as e:
             log(f"  ERROR uploading {r2_key}: {e}")

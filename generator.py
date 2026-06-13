@@ -168,6 +168,143 @@ def _preview_words(text: str, count: int = 12, from_end: bool = False) -> str:
     return " ".join(snippet)
 
 
+def _append_lookup_value(lookup: dict, key: object, chapter_index: int) -> None:
+    if key is None or key == "":
+        return
+    lookup_key = str(key)
+    indexes = lookup.setdefault(lookup_key, [])
+    if chapter_index not in indexes:
+        indexes.append(chapter_index)
+
+
+def _href_lookup_keys(href: str) -> List[str]:
+    href = (href or "").strip()
+    if not href:
+        return []
+
+    keys = [href]
+    without_fragment = re.split(r"[#?]", href, maxsplit=1)[0]
+    if without_fragment and without_fragment not in keys:
+        keys.append(without_fragment)
+    without_leading_slash = without_fragment.lstrip("/")
+    if without_leading_slash and without_leading_slash not in keys:
+        keys.append(without_leading_slash)
+    basename = Path(without_fragment).name
+    if basename and basename not in keys:
+        keys.append(basename)
+    return keys
+
+
+def _build_source_lookup(chapters: List[dict]) -> dict:
+    """Build optional manifest indexes for fast reader-side source matching."""
+    lookup = {
+        "by_spine_index": {},
+        "by_href": {},
+        "by_item_id": {},
+    }
+
+    for chapter in chapters:
+        chapter_index = chapter.get("index")
+        if chapter_index is None:
+            continue
+
+        spine_indexes = list(chapter.get("source_spine_indexes") or [])
+        primary_spine_index = chapter.get("source_spine_index")
+        if primary_spine_index is not None and primary_spine_index not in spine_indexes:
+            spine_indexes.append(primary_spine_index)
+        for spine_index in spine_indexes:
+            _append_lookup_value(lookup["by_spine_index"], spine_index, chapter_index)
+
+        hrefs = list(chapter.get("source_hrefs") or [])
+        primary_href = chapter.get("source_href")
+        if primary_href and primary_href not in hrefs:
+            hrefs.append(primary_href)
+        for href in hrefs:
+            for key in _href_lookup_keys(href):
+                _append_lookup_value(lookup["by_href"], key, chapter_index)
+
+        _append_lookup_value(lookup["by_item_id"], chapter.get("source_item_id"), chapter_index)
+
+    return lookup
+
+
+def _build_source_candidates(chapters: List[dict]) -> dict:
+    """Build detailed source matches so readers can resolve ties deterministically."""
+    candidates = {
+        "by_spine_index": {},
+        "by_href": {},
+        "by_item_id": {},
+    }
+
+    def add_candidate(group: dict, key: object, chapter: dict, primary: bool) -> None:
+        if key is None or key == "":
+            return
+        lookup_key = str(key)
+        chapter_index = chapter.get("index")
+        if chapter_index is None:
+            return
+        entries = group.setdefault(lookup_key, [])
+        if any(entry["chapter_index"] == chapter_index for entry in entries):
+            return
+        entries.append(
+            {
+                "chapter_index": chapter_index,
+                "manifest_position": chapter.get("manifest_position"),
+                "chunk_index_in_source": chapter.get("chunk_index_in_source", 1),
+                "chunks_in_source": chapter.get("chunks_in_source", 1),
+                "section_type": chapter.get("section_type"),
+                "is_primary_source": primary,
+            }
+        )
+
+    for chapter in chapters:
+        primary_spine_index = chapter.get("source_spine_index")
+        for spine_index in list(chapter.get("source_spine_indexes") or []):
+            add_candidate(candidates["by_spine_index"], spine_index, chapter, spine_index == primary_spine_index)
+        add_candidate(candidates["by_spine_index"], primary_spine_index, chapter, True)
+
+        primary_href = chapter.get("source_href")
+        for href in list(chapter.get("source_hrefs") or []):
+            for key in _href_lookup_keys(href):
+                add_candidate(candidates["by_href"], key, chapter, href == primary_href)
+        for key in _href_lookup_keys(primary_href or ""):
+            add_candidate(candidates["by_href"], key, chapter, True)
+
+        add_candidate(candidates["by_item_id"], chapter.get("source_item_id"), chapter, True)
+
+    return candidates
+
+
+def _apply_playback_sequence(chapters: List[dict]) -> List[int]:
+    """Annotate manifest chapters with deterministic playback neighbors."""
+    playable_indexes = [
+        chapter["index"]
+        for chapter in chapters
+        if chapter.get("audio_url") and chapter.get("word_count", 0) > 0
+    ]
+    playable_positions = {chapter_index: pos for pos, chapter_index in enumerate(playable_indexes)}
+
+    for manifest_position, chapter in enumerate(chapters):
+        chapter["manifest_position"] = manifest_position
+        chapter["is_playable"] = chapter.get("index") in playable_positions
+        playback_position = playable_positions.get(chapter.get("index"))
+        chapter["playback_position"] = playback_position
+        if playback_position is None:
+            chapter["previous_playable_chapter_index"] = None
+            chapter["next_playable_chapter_index"] = None
+            continue
+        chapter["previous_playable_chapter_index"] = (
+            playable_indexes[playback_position - 1] if playback_position > 0 else None
+        )
+        chapter["next_playable_chapter_index"] = (
+            playable_indexes[playback_position + 1]
+            if playback_position + 1 < len(playable_indexes)
+            else None
+        )
+
+    return playable_indexes
+
+
 def _build_timing_data(
     grapheme_segments: List[str], audio_arrays: List[np.ndarray], sample_rate: int
 ) -> tuple[List[dict], List[dict]]:
@@ -596,15 +733,27 @@ def generate_audiobook(
     # Save manifest.json
     from datetime import datetime, timezone
 
+    playback_sequence = _apply_playback_sequence(manifest_chapters)
+
     manifest = {
         "schema_version": 2,
         "title": title,
         "slug": slug,
+        "asset_base_url": f"{r2_public_url}/{slug}",
         "voice_id": voice.id,
         "voice_name": voice.name,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "total_chapters": len(manifest_chapters),
         "chapters_url": f"{r2_public_url}/{slug}/text/chapters.json",
+        "source_lookup": _build_source_lookup(manifest_chapters),
+        "source_candidates": _build_source_candidates(manifest_chapters),
+        "playback_sequence": playback_sequence,
+        "reader_integration": {
+            "intent": "replace_text_to_speech",
+            "audio_session": "exclusive",
+            "advance_by": "playback_sequence",
+            "section_match_fallback": "source_candidates",
+        },
         "generation": {
             "tts_engine": "kokoro",
             "kokoro_repo_id": KOKORO_REPO_ID,

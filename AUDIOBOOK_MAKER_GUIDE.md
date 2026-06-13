@@ -121,11 +121,38 @@ Written by `generator.py::generate_audiobook` at lines ~596–623:
   "schema_version": 2,
   "title": "Book Title",
   "slug": "book-title-abc123",
+  "asset_base_url": "https://<r2>/book-title-abc123",
   "voice_id": "af_bella",
   "voice_name": "Bella",
   "generated_at": "2026-05-14T20:31:00Z",
   "total_chapters": 12,
   "chapters_url": "https://<r2>/book-title-abc123/text/chapters.json",
+  "source_lookup": {
+    "by_spine_index": { "6": [1] },
+    "by_href": { "OEBPS/xhtml/chapter1.xhtml": [1] },
+    "by_item_id": { "id_xhtml_chapter1": [1] }
+  },
+  "source_candidates": {
+    "by_spine_index": {
+      "6": [
+        {
+          "chapter_index": 1,
+          "manifest_position": 0,
+          "chunk_index_in_source": 1,
+          "chunks_in_source": 1,
+          "section_type": "body",
+          "is_primary_source": true
+        }
+      ]
+    }
+  },
+  "playback_sequence": [1, 2, 3],
+  "reader_integration": {
+    "intent": "replace_text_to_speech",
+    "audio_session": "exclusive",
+    "advance_by": "playback_sequence",
+    "section_match_fallback": "source_candidates"
+  },
   "generation": {
     "tts_engine": "kokoro",
     "kokoro_repo_id": "hexgrad/Kokoro-82M",
@@ -146,6 +173,11 @@ Written by `generator.py::generate_audiobook` at lines ~596–623:
       "text_url": "https://<r2>/book-title-abc123/text/chapters.json",
       "word_count": 4321,
       "duration_seconds": 1820.4,
+      "manifest_position": 0,
+      "is_playable": true,
+      "playback_position": 0,
+      "previous_playable_chapter_index": null,
+      "next_playable_chapter_index": 2,
       "section_type": "body",
       "source_spine_index": 6,
       "source_href": "OEBPS/xhtml/chapter1.xhtml",
@@ -164,6 +196,14 @@ Written by `generator.py::generate_audiobook` at lines ~596–623:
 ```
 
 The per-chapter `timestamps_url` JSON has the same source-mapping metadata plus a `words` array (each `{word, start, end}` in seconds) and `segments` array (sentence-level groupings).
+
+`source_lookup` is an optional fast path for Readtestaudio. It pre-indexes the same source-mapping fields already present on each chapter, returning arrays because split chapters can legitimately map multiple narrated parts to the same EPUB source. Consumers should treat this as a shortcut and keep the existing per-chapter scan as a fallback for older manifests.
+
+`source_candidates` is the deterministic version of that lookup. It carries `manifest_position`, `chunk_index_in_source`, and `chunks_in_source`, so if two generated chapters point to the same EPUB section the reader can preserve the current candidate or choose the next candidate instead of jumping back to the first match.
+
+`playback_sequence` and each chapter's `previous_playable_chapter_index` / `next_playable_chapter_index` are the safest way to move across audiobook chapter boundaries. Once audiobook playback has started, Readtestaudio should advance through this sequence, not re-match the current EPUB section after every `ended` event. Re-matching is only for entering audiobook mode, manual ebook navigation, or recovery when the current chapter disappears.
+
+`reader_integration.intent === "replace_text_to_speech"` means the audiobook should own an exclusive audio session in Readtestaudio. Stop or suspend the regular TTS engine before starting audiobook playback, and ignore section-observer callbacks caused by audiobook-driven page turns unless the user manually navigated.
 
 **If you change this schema, you must also update `apps/readest-app/src/services/tts/AudiobookTTSClient.ts` in Readtestaudio** — see the `AudiobookChapter` and `AudiobookManifest` interfaces at the top of that file.
 
