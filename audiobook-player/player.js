@@ -30,6 +30,12 @@
   // Progress auto-save
   let lastSavedPosition = null;
 
+  // Monotonic load token. Incremented on every loadChapter() call so that a
+  // slow async load that resolves *after* a newer one can detect it has been
+  // superseded and refuse to touch audio.src / currentTime / play(). This is
+  // what prevents two chapters decoding at once ("overlapping voices").
+  let loadToken = 0;
+
   // ---------------------------------------------------------------------------
   // DOM refs
   // ---------------------------------------------------------------------------
@@ -114,6 +120,20 @@
       saveProgress();
     });
 
+    // When iOS restores the page from the back/forward cache (e.g. after the
+    // screen was locked), the audio element keeps its real state but in-flight
+    // async work and the UI may be stale. Invalidate any pending load so a
+    // late-resolving loadChapter can't start a second, overlapping playback,
+    // and resync the visible controls to the element's actual state.
+    window.addEventListener("pageshow", (e) => {
+      if (!e.persisted) return;
+      loadToken++;                       // cancel any superseded in-flight load
+      const playing = !audio.paused && !audio.ended;
+      playPauseBtn.textContent = playing ? "⏸" : "▶";
+      playPauseBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
+      if (manifest) updateMediaSession(manifest.chapters[currentChapterIndex]);
+    });
+
     resumeProgress();
   }
 
@@ -168,8 +188,9 @@
   }
 
   async function loadChapter(idx) {
-    if (!manifest || idx < 0 || idx >= manifest.chapters.length) return;
+    if (!manifest || idx < 0 || idx >= manifest.chapters.length) return false;
 
+    const myToken = ++loadToken;
     currentChapterIndex = idx;
     const chapter = manifest.chapters[idx];
 
@@ -194,18 +215,21 @@
       playerLayout.style.opacity = "0.5";
 
       const resp = await fetch(chapter.timestamps_url);
+      if (myToken !== loadToken) return false;   // superseded by a newer load
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       timestampData = await resp.json();
     } catch (err) {
       console.error("Failed to load timestamps:", err);
       timestampData = { words: [] };
     }
+    if (myToken !== loadToken) return false;     // superseded while parsing
 
     // Fetch chapter text from chapters.json (manifest chapters don't include text)
     let chapterText = "";
     try {
       const textUrl = chapter.audio_url.replace(/\/audio\/chapter_\d+\.mp3$/, "/text/chapters.json");
       const resp = await fetch(textUrl);
+      if (myToken !== loadToken) return false;   // superseded by a newer load
       if (resp.ok) {
         const allChapters = await resp.json();
         const found = allChapters.find((c) => c.index === chapter.index);
@@ -214,6 +238,7 @@
     } catch (err) {
       console.warn("Could not load chapter text:", err);
     }
+    if (myToken !== loadToken) return false;     // superseded while parsing
 
     // Render text
     renderChapterText(chapterText, timestampData.words);
@@ -242,6 +267,26 @@
 
     // Update lock-screen / AirPods controls
     updateMediaSession(chapter);
+    return true;
+  }
+
+  // Set audio.currentTime safely. On iOS the element is not seekable until its
+  // metadata has loaded, so a currentTime assignment made right after
+  // audio.load() is silently dropped and playback starts at 0 — the classic
+  // "jumped back to the beginning of the chapter" bug. This waits for readiness
+  // and is guarded by the load token so a stale seek can't fire on a new chapter.
+  function seekWhenReady(time, token) {
+    const target = Math.max(0, time || 0);
+    if (target <= 0) return;
+    const doSeek = () => {
+      if (token != null && token !== loadToken) return;  // chapter changed
+      try { audio.currentTime = target; } catch (e) { /* not seekable yet */ }
+    };
+    if (audio.readyState >= 1) {        // HAVE_METADATA or better
+      doSeek();
+    } else {
+      audio.addEventListener("loadedmetadata", doSeek, { once: true });
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -374,7 +419,7 @@
     if (isScrubbing) return;
     const t = audio.currentTime;
 
-    // Word sync runs every tick (binary search is O(log N), cheap)
+    // Word sync runs every tick — O(1) during normal playback via the fast path
     if (timestampData && timestampData.words.length > 0) {
       const idx = binarySearchWord(timestampData.words, t);
       if (idx !== currentWordIndex) setCurrentWord(idx);
@@ -400,7 +445,7 @@
         });
       } catch (e) { /* ignore if not supported */ }
     }
-  });
+  }, { passive: true });
 
   audio.addEventListener("loadedmetadata", () => {
     if (isFinite(audio.duration)) {
@@ -413,7 +458,12 @@
     playPauseBtn.setAttribute("aria-label", "Play");
     // Auto-load next chapter
     if (currentChapterIndex < manifest.chapters.length - 1) {
-      loadChapter(currentChapterIndex + 1).then(() => {
+      const advancingFrom = currentChapterIndex;
+      loadChapter(advancingFrom + 1).then((ok) => {
+        // Only auto-play if this load is still the active one. Guards against a
+        // late-resolving advance (e.g. fired while the screen was locked) playing
+        // on top of a chapter the user has since navigated to.
+        if (!ok) return;
         audio.play().catch(() => {});
         playPauseBtn.textContent = "⏸";
         playPauseBtn.setAttribute("aria-label", "Pause");
@@ -433,21 +483,35 @@
   });
 
   function binarySearchWord(words, time) {
+    // Fast path: during normal sequential playback the current word is almost
+    // always the same or the very next one.  Check currentWordIndex first,
+    // then scan forward a few words — O(1) in the common case.
+    // Falls back to O(log N) binary search only when scrubbing or jumping.
+    if (currentWordIndex >= 0 && currentWordIndex < words.length) {
+      const cur = words[currentWordIndex];
+      if (time >= cur.start && time < cur.end) return currentWordIndex;    // same word
+
+      if (time >= cur.end) {
+        // Scan forward up to 8 words (covers speed changes, timestamp gaps, etc.)
+        const limit = Math.min(words.length, currentWordIndex + 8);
+        for (let i = currentWordIndex + 1; i < limit; i++) {
+          const w = words[i];
+          if (time >= w.start && time < w.end) return i;
+          if (time < w.start) break;  // overshot — fall through to binary search
+        }
+      }
+    }
+
+    // Full binary search — used on seek, scrub, or after a gap in timestamps
     let lo = 0;
     let hi = words.length - 1;
     let result = -1;
-
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
       const w = words[mid];
-      if (time >= w.start && time < w.end) {
-        return mid;
-      } else if (time < w.start) {
-        hi = mid - 1;
-      } else {
-        result = mid;
-        lo = mid + 1;
-      }
+      if (time >= w.start && time < w.end) return mid;
+      else if (time < w.start) hi = mid - 1;
+      else { result = mid; lo = mid + 1; }
     }
     return result;
   }
@@ -543,19 +607,33 @@
     if (isSelecting || draggingHandle !== null) return;
 
     const h = textAreaH || textArea.clientHeight;
-    const scrollTop = textArea.scrollTop;
+    const st = textArea.scrollTop;
     const margin = h * 0.3;
-    const viewTop = scrollTop + margin;
-    const viewBottom = scrollTop + h - margin;
 
-    // Use offsetTop (no forced layout) to check if the word is already visible
+    // Use the pre-built word position cache (zero DOM reads) when available.
+    // wordCY stores the absolute Y centre of each word within the scrollable
+    // content (scroll-invariant — scroll offset was baked in at cache build
+    // time, so we compare directly against scrollTop bounds).
+    const wordIdx = parseInt(el.dataset.wordIndex);
+    if (!isNaN(wordIdx) && wordCY && wordIdx < wordCY.length) {
+      const cy = wordCY[wordIdx];
+      const viewTop    = st + margin;
+      const viewBottom = st + h - margin;
+      if (cy >= viewTop && cy <= viewBottom) return;       // already in view
+      textArea.scrollTo({ top: Math.max(0, cy - h / 2), behavior: "smooth" });
+      return;
+    }
+
+    // Cache not ready yet — fall back to a single offsetTop read (no layout
+    // forced unless we actually need to scroll).
     const elTop = el.offsetTop;
-    if (elTop >= viewTop && elTop <= viewBottom) return;  // already in view — skip
+    const viewTop    = st + margin;
+    const viewBottom = st + h - margin;
+    if (elTop >= viewTop && elTop <= viewBottom) return;
 
-    // Only now do the full getBoundingClientRect for precise centering
-    const rect = el.getBoundingClientRect();
+    const rect     = el.getBoundingClientRect();
     const textRect = textArea.getBoundingClientRect();
-    const relTop = rect.top - textRect.top + scrollTop;
+    const relTop   = rect.top - textRect.top + st;
     textArea.scrollTo({ top: Math.max(0, relTop - h / 2 + rect.height / 2), behavior: "smooth" });
   }
 
@@ -614,8 +692,9 @@
     const raw = localStorage.getItem(`progress:${manifest.slug}`);
     const saved = raw ? JSON.parse(raw) : null;
     if (saved && saved.chapter_index != null && saved.audio_time > 5) {
-      loadChapter(saved.chapter_index).then(() => {
-        audio.currentTime = saved.audio_time || 0;
+      loadChapter(saved.chapter_index).then((ok) => {
+        if (!ok) return;                       // superseded by a later load
+        seekWhenReady(saved.audio_time || 0, loadToken);
         showResumeToast(saved);
       });
     } else {
@@ -1617,7 +1696,7 @@
       // Seek audio to the word's timestamp
       if (timestampData && timestampData.words.length > highlight.word_start) {
         const wordTime = timestampData.words[highlight.word_start].start;
-        audio.currentTime = wordTime;
+        seekWhenReady(wordTime, loadToken);
       }
       // Scroll word into view
       if (wordSpans[highlight.word_start]) {
@@ -1628,7 +1707,7 @@
     if (chapterIdx === currentChapterIndex) {
       doJump();
     } else {
-      loadChapter(chapterIdx).then(doJump);
+      loadChapter(chapterIdx).then((ok) => { if (ok) doJump(); });
     }
   }
 
