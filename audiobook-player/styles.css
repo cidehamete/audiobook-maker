@@ -236,17 +236,20 @@ body {
 }
 
 /* Immediate visual feedback when a long-press is building.
-   The ripple animation plays over 250ms — matching LONG_PRESS_MS —
-   so it completes right as selection mode activates. */
+   The fade animation plays over 250ms — matching LONG_PRESS_MS —
+   so it completes right as selection mode activates.
+   Uses background-color opacity fade instead of box-shadow expansion:
+   box-shadow animations trigger paint on every frame; opacity/background
+   are handled by the compositor without involving the paint step. */
 .word--pressing {
-  background: rgba(245, 166, 35, 0.45) !important;
   border-radius: 3px;
   animation: long-press-ripple 250ms ease-out forwards;
 }
 
 @keyframes long-press-ripple {
-  0%   { box-shadow: 0 0 0 0   rgba(245, 166, 35, 0.7); }
-  100% { box-shadow: 0 0 0 8px rgba(245, 166, 35, 0);   }
+  0%   { background: rgba(245, 166, 35, 0); }
+  30%  { background: rgba(245, 166, 35, 0.6); }
+  100% { background: rgba(245, 166, 35, 0.45); }
 }
 
 /* Only apply hover background on devices that actually have a mouse/stylus.
@@ -259,28 +262,33 @@ body {
   }
 }
 
-/* Currently read paragraph — amber left bar, inset so it doesn't shift layout */
+/* Currently read paragraph — amber left bar via background gradient.
+   background-image changes are paint-only and don't affect layout; border-left
+   would shrink the content box and reflow the paragraph text on every crossing.
+   The gradient renders identically to the old inset box-shadow but avoids the
+   shadow compositing step. */
 p.current-para {
-  box-shadow: inset 3px 0 0 var(--color-amber);
+  background-image: linear-gradient(to right, var(--color-amber) 3px, transparent 3px);
 }
 
 /* Selection in progress — amber wash, text colour untouched so it stays
-   readable in both light and dark mode */
+   readable in both light and dark mode.
+   Bleed effect uses box-shadow instead of margin/padding: box-shadow is paint-only
+   and doesn't affect layout, so toggling it on 50+ spans per drag frame is free
+   from the layout engine's perspective. margin/padding changes trigger reflow. */
 .word.selecting {
   background: var(--color-select-bg);
   border-radius: 2px;
-  /* Slight horizontal bleed so adjacent words look like a continuous bar */
-  margin: 0 -1px;
-  padding: 0 1px;
+  box-shadow: 1px 0 0 1px var(--color-select-bg), -1px 0 0 1px var(--color-select-bg);
 }
 
-/* Saved highlight — brighter amber bar, same principle: don't override text */
+/* Saved highlight — same principle: background + horizontal box-shadow bleed,
+   no margin/padding to avoid layout on class application at chapter load. */
 .word.saved-highlight {
   background: var(--color-amber-bg);
   border-radius: 2px;
   cursor: pointer;
-  margin: 0 -1px;
-  padding: 0 1px;
+  box-shadow: 1px 0 0 1px var(--color-amber-bg), -1px 0 0 1px var(--color-amber-bg);
 }
 
 
