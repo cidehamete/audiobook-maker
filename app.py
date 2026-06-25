@@ -128,11 +128,17 @@ def _run_generation_job_modal(
         job["log_lines"].append(msg)
 
     try:
-        from modal_generator import generate_remote
+        import modal
+        generate_remote = modal.Function.from_name("audiobook-maker", "generate_remote")
     except ImportError:
         job["status"] = "error"
         job["error"] = "modal package not installed. Run: pip install modal"
         log("ERROR: modal package not installed. Run: pip install modal")
+        return
+    except Exception as e:
+        job["status"] = "error"
+        job["error"] = str(e)
+        log(f"ERROR looking up Modal function: {e}")
         return
 
     try:

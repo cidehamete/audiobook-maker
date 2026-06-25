@@ -51,6 +51,8 @@ image = (
         "beautifulsoup4",
         "lxml",
     )
+    # Bundle local source files so they're importable inside the container
+    .add_local_python_source("generator", "uploader", "config", "extractors")
 )
 
 
@@ -62,12 +64,6 @@ image = (
     image=image,
     gpu="T4",
     timeout=3600,  # 1 hour — plenty for a full novel
-    # Bundle local source files into the container so they're importable
-    mounts=[
-        modal.Mount.from_local_python_packages(
-            "generator", "uploader", "config", "extractors"
-        )
-    ],
     secrets=[modal.Secret.from_name("audiobook-r2-credentials")],
 )
 def generate_remote(
